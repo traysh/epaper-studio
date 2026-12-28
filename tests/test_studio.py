@@ -69,7 +69,7 @@ def test_prepared_frames_transmitted(adapter,monkeypatch,mode):
             sent.append(frame); progress_callback(1,1); return 22
         class Connection:
             async def __aenter__(self):
-                return types.SimpleNamespace(config=types.SimpleNamespace(cached=cfg),profile=types.SimpleNamespace(drive_mode_names=['colour24']),legacy=types.SimpleNamespace(upload_prepared_image=send),display=types.SimpleNamespace(show_prepared=send))
+                return types.SimpleNamespace(config=types.SimpleNamespace(cached=cfg),profile=types.SimpleNamespace(drive_mode_names=['full']),legacy=types.SimpleNamespace(upload_prepared_image=send),display=types.SimpleNamespace(show_prepared=send))
             async def __aexit__(self,*a): pass
         od=types.ModuleType('opendisplay'); od.connect=lambda **kw:Connection(); monkeypatch.setitem(sys.modules,'opendisplay',od)
         monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'abc','sha256':'hash'},payload))
@@ -310,3 +310,38 @@ def test_compressed_mode_discovery_cache(adapter,monkeypatch):
     cfg.length_prefixed_packets[0].body+=b'\0';studio.public_state();assert cfg.reads==2
     new=Config();entries[0].runtime_data.device_config=new;studio.public_state();assert new.reads==1
     entries.clear();studio.public_state();assert studio.mode_cache=={}
+
+
+def test_legacy_colour24_inferred_attempt_without_inline_frames(adapter,monkeypatch):
+    from studio_under_test.pipeline import LegacyDriveFrames
+    from studio_under_test.colour24 import Mode
+    from contextlib import asynccontextmanager
+    async def run():
+        studio=adapter.Studio(Hass());runtime=types.SimpleNamespace(upload_task=None)
+        cfg=types.SimpleNamespace(displays=[object()]); sent=[]
+        mode=Mode(0,6,'colour24',4,3,25,30,0,'calibration-inferred')
+        payload=LegacyDriveFrames(mode,b'three prepared frames')
+        @asynccontextmanager
+        async def transaction():yield
+        legacy=types.SimpleNamespace(_uploader=types.SimpleNamespace(supports_compression=True),_channel=object(),_transaction=transaction)
+        @asynccontextmanager
+        async def connect(**kwargs):
+            yield types.SimpleNamespace(config=types.SimpleNamespace(cached=cfg),legacy=legacy,profile=types.SimpleNamespace(drive_mode_names=['full']))
+        od=types.ModuleType('opendisplay');od.connect=connect;od.RefreshMode=types.SimpleNamespace(FULL=object());monkeypatch.setitem(sys.modules,'opendisplay',od)
+        encoder=types.ModuleType('opendisplay.encoding');encoder.FIRMWARE_ZLIB_WINDOW_BITS=9
+        def fail_compress(*a,**kw):raise AssertionError('No inline data before START confirmation')
+        encoder.compress_image_data=fail_compress;monkeypatch.setitem(sys.modules,'opendisplay.encoding',encoder)
+        drive=types.ModuleType('opendisplay.device.drive_write')
+        async def write(uploader,channel,actual,frames,*,stream,refresh,progress_callback):
+            assert actual is mode and stream is None
+            sent.append(frames);return 22
+        drive.drive_write=write;monkeypatch.setitem(sys.modules,'opendisplay.device.drive_write',drive)
+        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'abc','colour24_mode_source':mode.source},payload))
+        studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime,unique_id='address',data={})
+        result=await studio.send('d',swatches(30,20),Settings(mode='colour24'),22)
+        assert sent==[payload.frames] and result['status']=='sent' and result['colour24_mode_source']=='calibration-inferred'
+        async def reject(*a,**kw):raise RuntimeError('Firmware refused START')
+        drive.drive_write=reject
+        with pytest.raises(RuntimeError,match='Firmware refused START'):await studio.send('d',swatches(30,20),Settings(mode='colour24'),22)
+        assert studio.data['history'][0]['status']=='failed' and len(sent)==1
+    asyncio.run(run())

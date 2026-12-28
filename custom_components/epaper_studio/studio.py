@@ -62,7 +62,7 @@ class Studio:
 
         Cache only the drive-mode packet bodies, never security/config data. A
         changed packet or config object invalidates the diagnostic snapshot.
-        This does not bypass the live capability check for a physical send.
+        Discovery is advisory; the upload protocol validates the selected mode.
         """
         packets=getattr(cfg,"length_prefixed_packets",None)
         if packets is None:
@@ -110,7 +110,7 @@ class Studio:
                     result.append({"id":d.id,"name":d.name_by_user or d.name or e.title,"width":disp.pixel_width,"height":disp.pixel_height,"modes":modes,"busy":bool(task and not task.done())})
                 info["reason"]="Available"
                 if compressed and version("py-opendisplay")=="8.3.1":
-                    info["reason"]+=f"; {compressed} compressed drive-mode packet(s), unsupported by parser 8.3.1. Colour24 also requires a compatible encoder."
+                    info["reason"]+=f"; {compressed} compressed drive-mode packet(s), unsupported by parser 8.3.1. Studio can attempt Colour24 from raw mode/calibration data."
             except Exception as err:
                 _LOGGER.exception("OpenDisplay entry discovery failed")
                 info["reason"]=f"Could not read device metadata: {type(err).__name__}"
@@ -317,7 +317,6 @@ class Studio:
             async with od.connect(address=address,ble_device=ble,encryption_key=key) as dev:
                 cfg=dev.config.cached
                 if not cfg or not cfg.displays: raise RuntimeError("Device has no display configuration")
-                if s.mode=="colour24" and s.mode not in dev.profile.drive_mode_names: raise RuntimeError("Live configuration has no readable colour24 mode; installed parser may reject firmware drive packets (0xae). No image sent.")
                 async with self.processing:
                     result,prepared=await self.hass.async_add_executor_job(prepare,data,cfg,s,p)
                 rec.update(result)
@@ -332,7 +331,10 @@ class Studio:
                         from opendisplay.encoding import compress_image_data, FIRMWARE_ZLIB_WINDOW_BITS
                         uploader=dev.legacy._uploader
                         stream=None
-                        if uploader.supports_compression:
+                        # For the local Spectra bridge, send a header-only START so the
+                        # firmware confirms the index and pass count before any frame data.
+                        from .colour24 import Mode as SpectraDriveMode
+                        if uploader.supports_compression and not isinstance(prepared.mode, SpectraDriveMode):
                             from functools import partial
                             stream=await self.hass.async_add_executor_job(partial(compress_image_data,prepared.frames,level=6,window_bits=FIRMWARE_ZLIB_WINDOW_BITS))
                         async with dev.legacy._transaction():

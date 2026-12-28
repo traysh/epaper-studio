@@ -181,6 +181,12 @@ def prepare(data, config, s, raw_palette=None):
             processed=prepared.processed
         elif getattr(od, "__version__", None) == "8.3.1":
             from opendisplay.device.imaging import prepare_multipass
+            if getattr(config.displays[0], "color_scheme", None) in (4, 8):
+                from .colour24 import prepare_spectra
+                mode, frames, processed, palette_model = prepare_spectra(im, config, kw)
+                prepared = LegacyDriveFrames(mode, frames)
+                preview=od.preview_image(processed,config=config,rotate=kw["rotate"])
+                return {"preview":png64(preview), "original":original_preview(im), "sha256":hashlib.sha256(data).hexdigest(), "colour24_mode_source":mode.source, "colour24_mode_index":mode.mode_index, "colour24_palette_model":palette_model},prepared
             instance = config.displays[0].instance_number
             mode = next((m for m in config.display_modes if m.name.lower()==s.mode and m.instance_number==instance), None)
             if mode is None or mode.passes != 3:

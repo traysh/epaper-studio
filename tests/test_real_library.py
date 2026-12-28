@@ -42,3 +42,20 @@ def test_real_831_offline_spectra_profile():
     result,prepared=prepare(swatches(80,48),cfg,Settings())
     assert Image.open(io.BytesIO(base64.b64decode(result['preview']))).size==(800,480)
     assert len(prepared[0])==800*480//2
+
+
+def test_real_831_colour24_bridge():
+    if os.environ.get('REQUIRE_OPENDISPLAY') == '1':
+        import opendisplay as od
+    else:
+        od=pytest.importorskip('opendisplay')
+    from test_colour24 import config,cal_packet,mode_packet
+    cfg=config(mode_packet(),cal_packet())
+    cfg.displays[0].rotation_enum=od.Rotation.ROTATE_0
+    cfg.displays[0].panel_ic_type=35
+    cfg.displays[0].ppi=127
+    cfg.display_panels=[]
+    result,prepared=prepare(swatches(80,48),cfg,Settings(mode='colour24',dither='none'))
+    assert result['colour24_mode_index']==6
+    assert len(prepared.frames)==800*480//2*3
+    assert Image.open(io.BytesIO(base64.b64decode(result['preview']))).size==(800,480)
