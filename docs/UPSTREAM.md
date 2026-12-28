@@ -22,3 +22,8 @@ Review date: 2026-12-28. Library main is not guaranteed identical to Core's pinn
 - Core 2026.12.3 native setup creates a device registry record using the native entry ID and stores the interrogated `GlobalConfig` in `entry.runtime_data.device_config`: https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/components/opendisplay/__init__.py
 - 8.3.1 single-pass preparation and preview accept config-shaped data (`displays`, `display_panels`, dimensions, rotation, colour scheme, panel IC, ppi). Offline simulation uses those same code paths, not a separate dithering implementation. https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/device/imaging.py
 - `BWGBRY=4`, `BWGBRY_SPLIT=8` in https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/models/enums.py. No wire data from the synthetic profile may be transmitted. `prepare_multipass` in that pinned version rejects non-BWRY16 schemes; no proof of Spectra 6 colour24 support in that release.
+
+### Compressed drive sequences (v0.1.4)
+- https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/models/panel_drive.py — 37-byte display-mode header `<BB12sBBbbB8s8sH`; unmasked sequence length.
+- https://github.com/OpenDisplay/py-opendisplay/blob/v8.16.0/src/opendisplay/models/panel_drive.py — bit 15 marks compressed sequence, lower 15 bits are stored length; newer parser inflates bounded raw DEFLATE. No code from that parser is vendored in v0.1.4.
+- https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/models/config.py — `display_modes` reparses `length_prefixed_packets` on each access; cache in Studio discovery only, not for physical uploads.

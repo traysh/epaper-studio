@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from importlib.metadata import version
 import uuid
 import logging
+import math
 from homeassistant.components.bluetooth import async_ble_device_from_address
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
@@ -21,7 +22,7 @@ class Studio:
     def __init__(self,hass):
         self.hass=hass
         self.store=Store(hass,1,DOMAIN,private=True)
-        self.data={"presets":{},"palettes":{},"history":[]}
+        self.data={"presets":{},"palettes":{},"history":[],"temperature_sources":{}}
         self.storage_lock=asyncio.Lock()
         self.processing=asyncio.Semaphore(1)
         self.jobs={}
@@ -29,6 +30,7 @@ class Studio:
         self.requests={}
         self.request_tasks=set()
         self.closed=False
+        self.mode_cache={}
 
     async def load(self):
         self.data.update(await self.store.async_load() or {})
@@ -55,6 +57,28 @@ class Studio:
         if len(matches)!=1: raise ValueError("Select a loaded native OpenDisplay device")
         return matches[0]
 
+    def cached_modes(self,entry_id,cfg):
+        """Avoid re-decoding identical malformed 0xae packets on every UI poll.
+
+        Cache only the drive-mode packet bodies, never security/config data. A
+        changed packet or config object invalidates the diagnostic snapshot.
+        This does not bypass the live capability check for a physical send.
+        """
+        packets=getattr(cfg,"length_prefixed_packets",None)
+        if packets is None:
+            return list(getattr(cfg,"display_modes",None) or ()),0
+        bodies=tuple(bytes(p.body) for p in packets if p.packet_type==0xae)
+        previous=self.mode_cache.get(entry_id)
+        if previous is not None and previous[0] is cfg and previous[1]==bodies:
+            return previous[2],previous[3]
+        modes=list(getattr(cfg,"display_modes",None) or ())
+        # v8.3.1 treats the compressed-sequence flag (high bit of LE seq_len
+        # at offsets 35–36) as part of the length. Diagnostic only: do not
+        # invent a drive mode or transmit unvalidated frames.
+        compressed=sum(len(b)>=37 and bool(b[36]&0x80) for b in bodies)
+        self.mode_cache[entry_id]=(cfg,bodies,modes,compressed)
+        return modes,compressed
+
     def discovery(self):
         """Never let optional device metadata hide presets or offline previews."""
         result=[]; diagnostics=[]
@@ -64,6 +88,7 @@ class Studio:
         except Exception as err:
             _LOGGER.exception("OpenDisplay discovery failed")
             return [], [{"state":"error", "reason":f"Discovery failed: {type(err).__name__}"}]
+        self.mode_cache={k:v for k,v in self.mode_cache.items() if any(e.entry_id==k for e in native)}
         for e in native:
             info={"name":e.title, "state":str(e.state), "reason":""}
             diagnostics.append(info)
@@ -77,12 +102,15 @@ class Studio:
                     info["reason"]="Native entry has no device registry record"
                     continue
                 disp=cfg.displays[0]; modes=["full"]
-                if any(str(getattr(m,"name","")).lower()=="colour24" for m in (getattr(cfg,"display_modes",None) or ())):
+                decoded,compressed=self.cached_modes(e.entry_id,cfg)
+                if any(str(getattr(m,"name","")).lower()=="colour24" for m in decoded):
                     modes.append("colour24")
                 task=getattr(e.runtime_data,"upload_task",None)
                 for d in matches:
                     result.append({"id":d.id,"name":d.name_by_user or d.name or e.title,"width":disp.pixel_width,"height":disp.pixel_height,"modes":modes,"busy":bool(task and not task.done())})
                 info["reason"]="Available"
+                if compressed and version("py-opendisplay")=="8.3.1":
+                    info["reason"]+=f"; {compressed} compressed drive-mode packet(s), unsupported by parser 8.3.1. Colour24 also requires a compatible encoder."
             except Exception as err:
                 _LOGGER.exception("OpenDisplay entry discovery failed")
                 info["reason"]=f"Could not read device metadata: {type(err).__name__}"
@@ -102,7 +130,50 @@ class Studio:
 
     def public_state(self):
         devices, diagnostics = self.discovery()
-        return {"devices":devices,"discovery":diagnostics,"presets":PRESETS|self.data["presets"],"palettes":self.data["palettes"],"history":[{k:v for k,v in h.items() if k not in ("source","preview","original","result_photo")} for h in self.data["history"]],"library":version("py-opendisplay"),"version":VERSION,"jobs":self.jobs}
+        return {"devices":devices,"discovery":diagnostics,"presets":PRESETS|self.data["presets"],"palettes":self.data["palettes"],"history":[{k:v for k,v in h.items() if k not in ("source","preview","original","result_photo")} for h in self.data["history"]],"library":version("py-opendisplay"),"version":VERSION,"jobs":self.jobs,"temperature_sources":dict(self.data["temperature_sources"])}
+
+    @staticmethod
+    def validate_temperature(value):
+        if type(value) not in (int,float) or not math.isfinite(value) or not 0<=value<=50:
+            raise ValueError("Invalid room temperature (expected 0–50 °C)")
+        return float(value)
+
+    def temperature_entity_state(self,entity_id):
+        if not isinstance(entity_id,str) or not entity_id.startswith("sensor."):
+            raise ValueError("Select a temperature sensor entity")
+        state=self.hass.states.get(entity_id)
+        if state is None:
+            raise ValueError(f"Temperature sensor {entity_id} not found")
+        if state.attributes.get("device_class")!="temperature" or state.attributes.get("unit_of_measurement") not in ("°C","°F","K"):
+            raise ValueError(f"Entity {entity_id} is not a temperature sensor with a supported unit")
+        return state
+
+    def resolve_temperature(self,device_id,manual=None,entity_id=None):
+        """Resolve once on the HA host; never substitute a guessed room temperature."""
+        if manual is not None:
+            if entity_id is not None:
+                raise ValueError("Specify temperature or temperature_entity, not both")
+            return self.validate_temperature(manual),None
+        source=entity_id if entity_id is not None else self.data["temperature_sources"].get(device_id)
+        if source is None:
+            return None,None
+        state=self.temperature_entity_state(source)
+        try: value=float(state.state)
+        except (ValueError,TypeError):
+            raise ValueError(f"Temperature sensor {source} is unavailable or not numeric") from None
+        unit=state.attributes["unit_of_measurement"]
+        if unit=="°F": value=(value-32)*5/9
+        elif unit=="K": value-=273.15
+        return self.validate_temperature(value),source
+
+    async def set_temperature_source(self,device_id,entity_id):
+        self.entry(device_id)
+        if entity_id is not None:
+            self.temperature_entity_state(entity_id)
+        async with self.storage_lock:
+            if entity_id is None: self.data["temperature_sources"].pop(device_id,None)
+            else: self.data["temperature_sources"][device_id]=entity_id
+            await self.store.async_save(self.data)
 
     async def save_preset(self,name,raw):
         if not isinstance(name,str) or not name.strip() or len(name)>80 or name in PRESETS: raise ValueError("Invalid or reserved preset name")
@@ -111,14 +182,15 @@ class Studio:
             if len(self.data["presets"])>=50 and name not in self.data["presets"]: raise ValueError("Preset limit reached")
             self.data["presets"][name]=asdict(s); await self.store.async_save(self.data)
 
-    async def save_palette(self,device_id,name,rgb,temperature):
+    async def save_palette(self,device_id,name,rgb,temperature=None):
         self.entry(device_id); rgb=validate_palette(rgb)
         if not isinstance(name,str) or not name.strip() or len(name)>80: raise ValueError("Invalid palette name")
-        if type(temperature) not in (int,float) or not 0<=temperature<=50: raise ValueError("Invalid calibration temperature")
+        temperature,source=self.resolve_temperature(device_id,temperature)
+        if temperature is None: raise ValueError("Enter or select a calibration temperature")
         async with self.storage_lock:
             if len(self.data["palettes"])>=50 and name not in self.data["palettes"]: raise ValueError("Palette limit reached")
             if name in self.data["palettes"]: raise ValueError("Palette name already exists; choose a new versioned name")
-            self.data["palettes"][name]={"device_id":device_id,"rgb":rgb,"temperature":temperature}; await self.store.async_save(self.data)
+            self.data["palettes"][name]={"device_id":device_id,"rgb":rgb,"temperature":temperature,"temperature_entity":source}; await self.store.async_save(self.data)
 
     async def preview(self,device_id,data,s):
         if device_id is None or device_id == "":
@@ -208,16 +280,16 @@ class Studio:
             raise ValueError("No saved preview for this upload")
         return {"preview":self.get_history(receipt["history_id"]).get("preview")}
 
-    async def send(self,device_id,data,s,temperature=None):
+    async def send(self,device_id,data,s,temperature=None,temperature_entity=None):
         if self.closed: raise RuntimeError("Studio is unloading")
         e=self.entry(device_id); runtime=e.runtime_data
         if not hasattr(runtime,"upload_task"): raise RuntimeError("Unsupported native OpenDisplay runtime; refusing concurrent BLE access")
         prev=runtime.upload_task
         if device_id in self.jobs or (prev is not None and not prev.done()): raise RuntimeError("Display busy; wait for its current upload")
-        if temperature is not None and (type(temperature) not in (int,float) or not 0<=temperature<=50): raise ValueError("Invalid room temperature")
+        temperature,source=self.resolve_temperature(device_id,temperature,temperature_entity)
         p=self.palette(s,device_id)
         # No await between checking and reserving. Native uploads can cancel our child task.
-        task=asyncio.create_task(self._send(e,device_id,data,s,p,temperature))
+        task=asyncio.create_task(self._send(e,device_id,data,s,p,temperature,source))
         self.tasks.add(task)
         runtime.upload_task=task; self.jobs[device_id]={"state":"preparing","done":0,"total":0}
         try:
@@ -230,10 +302,10 @@ class Studio:
             self.jobs.pop(device_id,None)
             self.tasks.discard(task)
 
-    async def _send(self,e,device_id,data,s,p,temperature):
+    async def _send(self,e,device_id,data,s,p,temperature,temperature_entity=None):
         import opendisplay as od
         from .pipeline import checked_kwargs, LegacyDriveFrames
-        rec={"id":uuid.uuid4().hex,"device_id":device_id,"at":datetime.now(timezone.utc).isoformat(),"settings":asdict(s),"temperature":temperature,"library":version("py-opendisplay"),"studio_version":VERSION,"status":"failed","source":base64.b64encode(data).decode(),"palette_rgb":p}
+        rec={"id":uuid.uuid4().hex,"device_id":device_id,"at":datetime.now(timezone.utc).isoformat(),"settings":asdict(s),"temperature":temperature,"temperature_entity":temperature_entity,"library":version("py-opendisplay"),"studio_version":VERSION,"status":"failed","source":base64.b64encode(data).decode(),"palette_rgb":p}
         try:
             address=e.unique_id
             if not address: raise RuntimeError("Native device has no BLE address")
@@ -245,7 +317,7 @@ class Studio:
             async with od.connect(address=address,ble_device=ble,encryption_key=key) as dev:
                 cfg=dev.config.cached
                 if not cfg or not cfg.displays: raise RuntimeError("Device has no display configuration")
-                if s.mode=="colour24" and s.mode not in dev.profile.drive_mode_names: raise RuntimeError("Firmware does not advertise colour24")
+                if s.mode=="colour24" and s.mode not in dev.profile.drive_mode_names: raise RuntimeError("Live configuration has no readable colour24 mode; installed parser may reject firmware drive packets (0xae). No image sent.")
                 async with self.processing:
                     result,prepared=await self.hass.async_add_executor_job(prepare,data,cfg,s,p)
                 rec.update(result)

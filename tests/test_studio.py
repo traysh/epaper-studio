@@ -233,3 +233,80 @@ def test_confirmed_upload_survives_cleanup_or_history_failure(adapter,monkeypatc
         if cleanup_error:assert 'cleanup failed' in r['warning']
         if storage_error:assert 'history failed' in r['warning']
     asyncio.run(run())
+
+
+def temp_state(value,unit='°C',device_class='temperature'):
+    return types.SimpleNamespace(state=str(value),attributes={'unit_of_measurement':unit,'device_class':device_class})
+
+
+def test_temperature_source_persistence_and_live_read(adapter,monkeypatch):
+    async def run():
+        cfg=types.SimpleNamespace(displays=[object()]);studio,_,_=discovery_fixture(adapter,monkeypatch,[cfg])
+        studio.hass.states={'sensor.living_room':temp_state(21.3),'sensor.other':temp_state(77,'°F')}
+        studio.data['presets']['custom']={'dither':'burkes'}
+        await studio.set_temperature_source('d0','sensor.living_room')
+        assert studio.resolve_temperature('d0')==(21.3,'sensor.living_room')
+        studio.hass.states['sensor.living_room']=temp_state(23.4)
+        assert studio.resolve_temperature('d0')==(23.4,'sensor.living_room')
+        assert studio.resolve_temperature('d0',22)==(22.,None)
+        assert studio.resolve_temperature('d0',entity_id='sensor.other')==(25.,'sensor.other')
+        with pytest.raises(ValueError,match='not both'):studio.resolve_temperature('d0',22,'sensor.other')
+        restored=adapter.Studio(studio.hass);restored.store=studio.store;await restored.load()
+        assert restored.resolve_temperature('d0')==(23.4,'sensor.living_room')
+        assert restored.data['presets']['custom']=={'dither':'burkes'}
+        await restored.set_temperature_source('d0',None)
+        assert restored.resolve_temperature('d0')==(None,None)
+        assert restored.resolve_temperature('d1')==(None,None)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('bad',[temp_state('unavailable'),temp_state('unknown'),temp_state('nan'),temp_state('inf'),temp_state(51),temp_state(21,'W'),temp_state(21,device_class='humidity')])
+def test_invalid_temperature_prevents_send(adapter,monkeypatch,bad):
+    async def run():
+        studio,entries,_=discovery_fixture(adapter,monkeypatch,[types.SimpleNamespace(displays=[object()])]);studio.hass.states={'sensor.temp':bad}
+        studio.data['temperature_sources']['d0']='sensor.temp'
+        async def fail(*a):raise AssertionError('Physical send attempted with invalid temperature')
+        monkeypatch.setattr(studio,'_send',fail)
+        with pytest.raises(ValueError):await studio.send('d0',b'data',Settings())
+        assert entries[0].runtime_data.upload_task is None and not studio.jobs
+        assert studio.resolve_temperature('d0',22)==(22.,None)
+    asyncio.run(run())
+
+
+def test_temperature_history_and_calibration(adapter,monkeypatch):
+    async def run():
+        cfg=types.SimpleNamespace(displays=[object()]);studio,entries,_=discovery_fixture(adapter,monkeypatch,[cfg]);entries[0].unique_id='address';entries[0].data={}
+        studio.hass.states={'sensor.temp':temp_state(295.15,'K')}
+        await studio.set_temperature_source('d0','sensor.temp')
+        async def send(frame,progress_callback):pass
+        class Connection:
+            async def __aenter__(self):return types.SimpleNamespace(config=types.SimpleNamespace(cached=cfg),legacy=types.SimpleNamespace(upload_prepared_image=send))
+            async def __aexit__(self,*a):pass
+        od=types.ModuleType('opendisplay');od.connect=lambda **kw:Connection();monkeypatch.setitem(sys.modules,'opendisplay',od)
+        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'abc'},'frame'))
+        result=await studio.send('d0',b'data',Settings())
+        assert result['temperature']==pytest.approx(22) and result['temperature_entity']=='sensor.temp'
+        rgb=[[0,0,0],[255,255,255],[255,255,0],[255,0,0],[0,0,255],[0,255,0]]
+        await studio.save_palette('d0','measured',rgb)
+        assert studio.data['palettes']['measured']['temperature_entity']=='sensor.temp'
+        assert studio.data['palettes']['measured']['temperature']==pytest.approx(22)
+    asyncio.run(run())
+
+
+def test_compressed_mode_discovery_cache(adapter,monkeypatch):
+    # The actual legacy header is 37 bytes; seq_len 0x807a (compressed flag)
+    # was misread as 32890, yielding 32927 bytes. No live guard is bypassed.
+    import struct
+    body=struct.pack('<BB12sBBbbB8s8sH',0,1,b'colour24',4,3,25,30,0,b'\0'*8,b'\0'*8,0x807a)+b'\0'*126
+    class Config:
+        displays=[types.SimpleNamespace(pixel_width=800,pixel_height=480)]
+        def __init__(self):self.length_prefixed_packets=[types.SimpleNamespace(packet_type=0xae,body=body)];self.reads=0
+        @property
+        def display_modes(self):self.reads+=1;return []
+    cfg=Config();studio,entries,_=discovery_fixture(adapter,monkeypatch,[cfg]);monkeypatch.setattr(adapter,'version',lambda _:'8.3.1')
+    for _ in range(10):
+        state=studio.public_state();assert state['devices'][0]['modes']==['full'];assert 'compressed drive-mode' in state['discovery'][0]['reason']
+    assert cfg.reads==1
+    cfg.length_prefixed_packets[0].body+=b'\0';studio.public_state();assert cfg.reads==2
+    new=Config();entries[0].runtime_data.device_config=new;studio.public_state();assert new.reads==1
+    entries.clear();studio.public_state();assert studio.mode_cache=={}

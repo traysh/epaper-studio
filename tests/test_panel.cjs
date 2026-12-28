@@ -49,3 +49,10 @@ test('unknown receipt remains unknown, no resend, can check again',async()=>{
   assert.match(message,/outcome unknown/);assert.equal(p.pendingSend,'abc');p.render();assert.match(p.shadowRoot.innerHTML,/Check last upload/);
   await assert.rejects(p.submitSend({}),/Check last upload/);
 });
+test('temperature source is per display; sensor selection never sends a stale manual number',async()=>{
+  const p=panel();p._hass={states:{'sensor.living_room':{state:'22.5',attributes:{device_class:'temperature',unit_of_measurement:'°C',friendly_name:'Living room'}},'sensor.humidity':{state:'50',attributes:{device_class:'humidity',unit_of_measurement:'%'}}}};
+  p.rpc=async()=>({...state([d]),temperature_sources:{d1:'sensor.living_room'}});await p.refresh();p.source='photo';p.temp='20';p.render();
+  assert.match(p.shadowRoot.innerHTML,/Living room/);assert.match(p.shadowRoot.innerHTML,/22.5 °C/);assert.doesNotMatch(p.shadowRoot.innerHTML,/sensor.humidity/);assert.equal(p.args(true).temperature,null);
+  p.info.temperature_sources={};p.render();assert.equal(p.args(true).temperature,20);p.temp='';assert.equal(p.args(true).temperature,null);
+  p.info.temperature_sources={d1:'sensor.removed'};p.render();assert.match(p.shadowRoot.innerHTML,/sensor.removed \(unavailable\)/);assert.equal(p.args(true).temperature,null);
+});

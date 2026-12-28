@@ -184,7 +184,7 @@ def prepare(data, config, s, raw_palette=None):
             instance = config.displays[0].instance_number
             mode = next((m for m in config.display_modes if m.name.lower()==s.mode and m.instance_number==instance), None)
             if mode is None or mode.passes != 3:
-                raise RuntimeError("Cached configuration has no three-pass colour24 mode; reload native OpenDisplay")
+                raise RuntimeError("Cached configuration has no readable three-pass colour24 mode; the installed parser may reject firmware drive packets (0xae). Use Full or the web Toolbox; reloading alone may not help.")
             frames, processed = prepare_multipass(im, config, mode, **checked_kwargs(prepare_multipass,kw))
             prepared = LegacyDriveFrames(mode, frames)
         else:

@@ -1,6 +1,6 @@
 # ePaper Studio
 
-A local, admin-only photo lab for Home Assistant's native OpenDisplay integration. Designed around the Seeed EN04 + 7.3-inch Spectra 6 (800×480) running OpenDisplay 3.x. Other devices are not hardware-tested. Version 0.1.3 is a **developer preview**.
+A local, admin-only photo lab for Home Assistant's native OpenDisplay integration. Designed around the Seeed EN04 + 7.3-inch Spectra 6 (800×480) running OpenDisplay 3.x. Other devices are not hardware-tested. Version 0.1.4 is a **developer preview**.
 
 ## Install
 
@@ -70,3 +70,9 @@ See [specification and regression checklist](docs/SPEC.md), [physical acceptance
 ### v0.1.3 upload confirmation
 
 Photo sends from the sidebar use a short acknowledgement and a separate, bounded server-side receipt. A lost WebSocket response is not a failed BLE write. The browser polls by request ID and never automatically retransmits. If confirmation is unavailable, inspect the display or choose **Check last upload**; dismiss an unknown upload only after checking. Receipts are kept in memory (last 32, no active eviction), not across HA restart/reload, while experiment history remains persistent. Preview/history retrieval errors are separate from acknowledged upload success. Calibration swatches and the automation service retain their previous synchronous contracts. This release does not add the missing Spectra 6 colour24 encoder.
+
+### v0.1.4 temperature source and drive-mode diagnostics
+
+Select a real display, then choose **Room temperature source** from Home Assistant's temperature sensor entities. The source is saved per device and reused by the sidebar, chart, calibration and automation action. Manual temperature is optional for sending and required for calibration if no source is configured. The backend reads the sensor at operation time, converts °F/K to °C, records the source entity and numeric Celsius value, and rejects unavailable/invalid readings rather than assuming 22 °C. Calibration metadata is captured when the palette is saved; keep conditions stable while drawing and measuring the chart. The ambient sensor is metadata, not a way to override the firmware's internal panel temperature or waveforms. The `upload_image` service supports `temperature_entity` as a per-call override, or explicit `temperature` as a manual override; don't supply both. Existing storage is retained.
+
+The reported 0xae parse warning (need 32927 bytes) is consistent with the 8.3.1 parser treating `seq_len` bit 15 (compressed sequence) as a length; 32927 - 37 = 0x807a. Cache identical drive-mode metadata for discovery only, reducing repeated parser warnings from Studio polling. Never alter firmware or globally suppress logs. Actual transmission still validates live modes. This release does not add the missing 24-colour encoder or repair the native parser; the web Toolbox remains the alternative.

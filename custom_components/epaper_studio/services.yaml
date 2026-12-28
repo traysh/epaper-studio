@@ -32,3 +32,11 @@ upload_image:
           max: 50
           step: 0.1
           unit_of_measurement: '°C'
+    temperature_entity:
+      name: Room temperature sensor (optional override)
+      description: Read this sensor at upload time instead of the saved device source. Do not combine with a manual temperature.
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              device_class: temperature

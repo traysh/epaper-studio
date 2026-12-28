@@ -32,8 +32,9 @@ async def rpc(hass,connection,msg):
         elif op=="send_status": result=studio.send_status(a["request_id"])
         elif op=="sent_preview": result=studio.sent_preview(a["request_id"])
         elif op=="send": result=await studio.send(a["device_id"],decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"))
+        elif op=="set_temperature_source": await studio.set_temperature_source(a["device_id"],a.get("entity_id"))
         elif op=="save_preset": await studio.save_preset(a["name"],a["settings"])
-        elif op=="save_palette": await studio.save_palette(a["device_id"],a["name"],a["rgb"],a["temperature"])
+        elif op=="save_palette": await studio.save_palette(a["device_id"],a["name"],a["rgb"],a.get("temperature"))
         elif op=="history": result=studio.get_history(a["id"])
         elif op=="feedback": await studio.feedback(a["id"],a["notes"],a.get("photo"))
         elif op=="delete": await studio.delete(a["kind"],a["id"])
@@ -57,7 +58,7 @@ async def async_setup(hass,config):
     await hass.http.async_register_static_paths([StaticPathConfig(PANEL_PATH,str(path),False)])
     return True
 
-SERVICE_SCHEMA=vol.Schema({vol.Required("device_id"):cv.string,vol.Required("image"):MediaSelector(MediaSelectorConfig(accept=["image/*"])),vol.Optional("preset",default="baseline"):cv.string,vol.Optional("settings",default={}):dict,vol.Optional("temperature"):vol.Coerce(float)})
+SERVICE_SCHEMA=vol.Schema({vol.Required("device_id"):cv.string,vol.Required("image"):MediaSelector(MediaSelectorConfig(accept=["image/*"])),vol.Optional("preset",default="baseline"):cv.string,vol.Optional("settings",default={}):dict,vol.Optional("temperature"):vol.Coerce(float),vol.Optional("temperature_entity"):cv.entity_id})
 
 def _read_limited(path):
     with open(path,"rb") as f: return f.read(MAX_IMAGE+1)
@@ -85,7 +86,7 @@ async def async_setup_entry(hass,entry):
             if call.data["preset"] not in presets: raise ValueError("Unknown preset")
             settings=Settings.parse(presets[call.data["preset"]]|call.data["settings"])
             data=await _media_bytes(hass,call.data["image"])
-            await studio.send(call.data["device_id"],data,settings,call.data.get("temperature"))
+            await studio.send(call.data["device_id"],data,settings,call.data.get("temperature"),call.data.get("temperature_entity"))
         except Exception as err:
             raise HomeAssistantError(str(err)[:400]) from None
     try:
