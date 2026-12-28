@@ -31,3 +31,6 @@ Select a temperature entity for a real display, reload the panel/restart Core, c
 
 ## v0.1.5 — experimental Colour24 attempt
 On the real 800×480 display with the cached mode list showing only full, load the benchmark photograph and choose Colour24. Preview should use raw mode/calibration or the unique 24-entry calibration candidate; if metadata is genuinely missing, record the precise error, do not force a guessed mode index. Send once, observe the physical display, count refreshes and save the result. Inspect the history for mode source/index, palette model, ambient and reported panel temperature. Confirm firmware refusal/substitution is not reported successful. Retest full Floyd–Steinberg, temperature sensor, reconnect receipt, presets and history. No reflash or manual heating.
+
+## v0.1.6 — calibration range regression
+Repeat Colour24 Render preview before Send to display. The old combined codes/lightness error must not occur. If palette construction fails, record the new message with palette model, mode index, flags and L* range. If preview succeeds, send once and observe the physical refresh; do not infer acceptance from the preview. Keep the prior Full reference, native integration, history, temperature source and receipt checks. No change to firmware.

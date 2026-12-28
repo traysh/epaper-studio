@@ -56,6 +56,9 @@ def test_truncated_or_corrupt_compressed_body():
 def test_pack_three_native_nibble_planes(monkeypatch):
     import numpy as np
     m,c=resolve(config(cal_packet()))
+    # Set unused bits in all packed codes; physical planes must be identical.
+    from dataclasses import replace
+    c=replace(c,entries=tuple((code|0x8200,l,a,b) for code,l,a,b in c.entries))
     # Test the call contract with a simple independent packing double.
     enc=types.ModuleType('opendisplay.encoding.images');calls=[]
     def encode(im,*,bwgbry_mapping,half_planes):
@@ -69,3 +72,28 @@ def test_pack_three_native_nibble_planes(monkeypatch):
     assert frames[0]==0x56 and frames[size]==0x01 and frames[size*2]==0x00
     assert len(calls)==3
     with pytest.raises(ValueError):pack_frames(a+24,c,m.color_scheme)
+
+
+def test_media_relative_lightness_and_full_uint16_codes():
+    # Regression: signed centi-Lab may exceed 100 relative to paper white;
+    # unused pass bits are not an error and must not affect the first 3 passes.
+    raw=[(0x8000 | (5<<6) | (3<<3) | i, 10250+i, -1200, 900) for i in range(8)]
+    raw += [(0x0200 | i, 1000+i*200, 300, -400) for i in range(16)]
+    body=struct.pack('<BBBB',0,6,0x0b,24)+b''.join(struct.pack('<Hhhh',*entry) for entry in raw)+struct.pack('<hhh',7000,100,200)
+    m,c=resolve(config(mode_packet(),packet(0xb0,body)))
+    assert m.passes==3 and c.entries==tuple(raw)
+    assert c.entries[0][1]==10250
+    assert tuple((c.entries[0][0]>>(3*p))&7 for p in range(3))==(0,3,5)
+
+
+def test_calibration_aliases_preserved_in_entry_order():
+    raw=[(0x8001 if i%2 else 1, 2000+i*100, 0, 0) for i in range(24)]
+    body=struct.pack('<BBBB',0,6,3,24)+b''.join(struct.pack('<Hhhh',*entry) for entry in raw)
+    _,c=resolve(config(mode_packet(),packet(0xb0,body)))
+    assert c.entries==tuple(raw)
+
+
+def test_truncated_white_point_still_rejected():
+    p=cal_packet(flags=0x0b)
+    with pytest.raises(ValueError,match='Truncated Colour24 calibration white point'):
+        resolve(config(mode_packet(),p))

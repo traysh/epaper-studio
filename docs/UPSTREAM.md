@@ -33,3 +33,7 @@ Review date: 2026-12-28. Library main is not guaranteed identical to Core's pinn
 - https://github.com/OpenDisplay/py-opendisplay/blob/v8.16.0/src/opendisplay/encoding/multipass.py — per-pass native codes, no palette remap, four-bit Spectra frames.
 - https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/encoding/images.py — `encode_4bpp(...,bwgbry_mapping=False,half_planes=...)` native nibble packing.
 - https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/device/drive_write.py — header-only START with `stream=None`, checks actual mode index and pass count before sending chunks. No firmware or library modifications; this bridge is an independent narrow compatibility implementation, not a full port of the newer library.
+
+### v0.1.6 calibration range audit
+- https://raw.githubusercontent.com/OpenDisplay/py-opendisplay/v8.16.0/src/opendisplay/models/panel_drive.py — entries are `<Hhhh`, with pass codes extracted by shift/mask. No nine-bit total restriction, lightness clamp or duplicate-code rejection.
+- https://raw.githubusercontent.com/OpenDisplay/py-opendisplay/v8.16.0/src/opendisplay/encoding/multipass.py — media-relative D50 Lab can represent colours lighter than paper white, no normalization to the lightest entry; the per-pass codes use only the selected bits. Local parser now preserves the full fields. Older palette fallback still an approximation, not a port of newer colour science.

@@ -49,8 +49,11 @@ def test_real_831_colour24_bridge():
         import opendisplay as od
     else:
         od=pytest.importorskip('opendisplay')
-    from test_colour24 import config,cal_packet,mode_packet
-    cfg=config(mode_packet(),cal_packet())
+    import struct
+    from test_colour24 import config,cal_packet,mode_packet,packet
+    raw=bytearray(cal_packet().body)
+    struct.pack_into('<Hhhh',raw,4,0x8000,10250,0,0)
+    cfg=config(mode_packet(),packet(0xb0,bytes(raw)))
     cfg.displays[0].rotation_enum=od.Rotation.ROTATE_0
     cfg.displays[0].panel_ic_type=35
     cfg.displays[0].ppi=127

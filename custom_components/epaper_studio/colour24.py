@@ -61,16 +61,17 @@ def calibration_body(body):
     instance,index,flags,count=CAL_HEAD.unpack_from(body)
     end=CAL_HEAD.size+count*CAL_ENTRY.size
     if len(body)<end:
-        raise ValueError('Truncated calibration entries')
+        raise ValueError(f'Truncated calibration entries: mode {index}, flags 0x{flags:02x}, {len(body)} bytes (need {end})')
     if count!=24 or flags & ~0x0b or not flags & 2:
         return None  # not a known 24-entry, three-bit calibration
     if flags & 8 and len(body)<end+6:
-        raise ValueError('Truncated calibration white point')
+        raise ValueError(f'Truncated Colour24 calibration white point: mode {index}, flags 0x{flags:02x}, {len(body)} bytes (need {end+6})')
     entries=tuple(CAL_ENTRY.unpack_from(body, CAL_HEAD.size+i*CAL_ENTRY.size) for i in range(count))
-    if any(code >= 512 or not 0<=l<=10000 for code,l,a,b in entries):
-        raise ValueError('Invalid Colour24 calibration codes or lightness')
-    if len({e[0] for e in entries}) != 24:
-        raise ValueError('Duplicate Colour24 calibration codes')
+    # Match the upstream wire contract: uint16 packs up to five 3-bit
+    # pass codes. Only the three actually requested are extracted below.
+    # Lab is media-relative (signed centi-Lab); a colour can exceed paper
+    # white (L* 100). Do not clamp, renormalise here or reject aliases.
+    # The palette library validates its own numeric domain.
     return Calibration(instance,index,flags,entries)
 
 
@@ -141,12 +142,16 @@ def prepare_spectra(im,config,kw):
     entries=[PaletteEntry(appearance=(l/100,a/100,b/100)) for _,l,a,b in cal.entries]
     # Newer dithering versions support the current relative-D50 contract.
     # Otherwise use the legacy library's own Lab handling; experimental preview.
-    if hasattr(Palette,'from_relative_lab'):
-        model='relative-D50'
-        palette=Palette.from_relative_lab(entries,white_point='D50',measured=bool(cal.flags&1))
-    else:
-        model='legacy-absolute-Lab-approximation'
-        palette=Palette.from_absolute_lab(entries,white_index=max(range(24),key=lambda i:cal.entries[i][1]),measured=bool(cal.flags&1))
+    try:
+        if hasattr(Palette,'from_relative_lab'):
+            model='relative-D50'
+            palette=Palette.from_relative_lab(entries,white_point='D50',measured=bool(cal.flags&1))
+        else:
+            model='legacy-absolute-Lab-approximation'
+            palette=Palette.from_absolute_lab(entries,white_index=max(range(24),key=lambda i:cal.entries[i][1]),measured=bool(cal.flags&1))
+    except (ValueError, TypeError) as err:
+        lo,hi=min(e[1] for e in cal.entries)/100,max(e[1] for e in cal.entries)/100
+        raise ValueError(f'Colour24 palette construction failed ({model}, mode {mode.mode_index}, flags 0x{cal.flags:02x}, L* {lo:.2f}..{hi:.2f}): {err}') from err
     fitted=_fit_for_display(im,_capabilities_from_config(config),kw['rotate'],kw['fit'])
     opts={k:kw[k] for k in ('serpentine','exposure','saturation') if k in kw}
     processed=dither_image(fitted,palette,DitherOptions(mode=kw['dither_mode'],**opts))
