@@ -30,3 +30,15 @@ def test_real_831_baseline_and_algorithms():
     _,custom=prepare(swatches(80,48),cfg,Settings(dither='none',palette='test'),rgb)
     assert len(custom[0])==80*48//2
     assert list(custom[2].getdata())[0]==0
+
+
+def test_real_831_offline_spectra_profile():
+    if os.environ.get('REQUIRE_OPENDISPLAY') == '1':
+        import opendisplay as od
+    else:
+        od=pytest.importorskip('opendisplay')
+    from studio_under_test.pipeline import offline_spectra_config
+    cfg=offline_spectra_config()
+    result,prepared=prepare(swatches(80,48),cfg,Settings())
+    assert Image.open(io.BytesIO(base64.b64decode(result['preview']))).size==(800,480)
+    assert len(prepared[0])==800*480//2

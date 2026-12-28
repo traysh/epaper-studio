@@ -81,3 +81,80 @@ def test_prepared_frames_transmitted(adapter,monkeypatch,mode):
         assert studio.data['history'][0]['source']
         if mode=='colour24': assert result['reported_panel_temperature']==22
     asyncio.run(run())
+
+
+def discovery_fixture(adapter, monkeypatch, configs):
+    """Use native HA entry/registry relationships, without a BLE connection."""
+    hass=Hass(); entries=[]; devices={}
+    for i,cfg in enumerate(configs):
+        key=f'e{i}'; did=f'd{i}'
+        runtime=types.SimpleNamespace(device_config=cfg,upload_task=None)
+        entries.append(types.SimpleNamespace(entry_id=key,title=f'Panel {i}',state=adapter.ConfigEntryState.LOADED,runtime_data=runtime))
+        devices[did]=types.SimpleNamespace(id=did,config_entries={key},name_by_user=None,name=f'Frame {i}')
+    hass.config_entries=types.SimpleNamespace(async_entries=lambda domain: entries if domain=='opendisplay' else [])
+    registry=types.SimpleNamespace(devices=devices,async_get=devices.get)
+    monkeypatch.setattr(adapter.dr,'async_get',lambda _:registry,raising=False)
+    return adapter.Studio(hass),entries,devices
+
+
+def test_discovery_optional_modes_and_empty_config(adapter,monkeypatch):
+    disp=types.SimpleNamespace(pixel_width=800,pixel_height=480)
+    cfg=types.SimpleNamespace(displays=[disp],display_modes=None)
+    studio,entries,_=discovery_fixture(adapter,monkeypatch,[cfg,None,types.SimpleNamespace(displays=[])])
+    state=studio.public_state()
+    assert state['devices']==[{'id':'d0','name':'Frame 0','width':800,'height':480,'modes':['full'],'busy':False}]
+    assert state['presets']['baseline']['dither']=='floyd-steinberg'
+    assert [x['reason'] for x in state['discovery']]==['Available','Native entry not loaded or missing cached display configuration','Native entry not loaded or missing cached display configuration']
+    assert studio.entry('d0') is entries[0]
+
+
+def test_discovery_failure_does_not_hide_presets(adapter,monkeypatch):
+    studio,_,_=discovery_fixture(adapter,monkeypatch,[])
+    def fail(_): raise RuntimeError('registry not ready')
+    monkeypatch.setattr(adapter.dr,'async_get',fail)
+    state=studio.public_state()
+    assert not state['devices'] and state['discovery'][0]['state']=='error'
+    assert 'baseline' in state['presets']
+
+
+def test_discovery_missing_registry_and_broken_metadata(adapter,monkeypatch):
+    cfg=types.SimpleNamespace(displays=[types.SimpleNamespace(pixel_width=800,pixel_height=480)],display_modes=[types.SimpleNamespace(name='COLOUR24')])
+    studio,_,devices=discovery_fixture(adapter,monkeypatch,[cfg,types.SimpleNamespace(displays=[object()]),cfg])
+    devices.pop('d2')
+    state=studio.public_state()
+    assert len(state['devices'])==1 and state['devices'][0]['modes']==['full','colour24']
+    assert 'AttributeError' in state['discovery'][1]['reason']
+    assert 'no device registry' in state['discovery'][2]['reason']
+
+
+def test_preview_without_device_is_read_only(adapter,monkeypatch):
+    async def run():
+        studio,_,_=discovery_fixture(adapter,monkeypatch,[])
+        cfg=object(); calls=[]
+        monkeypatch.setattr(adapter,'offline_spectra_config',lambda:cfg)
+        def prep(data,config,settings,palette):
+            calls.append((config,settings,palette)); return {'preview':'png','original':'original'},object()
+        monkeypatch.setattr(adapter,'prepare',prep)
+        def no_ble(*a,**kw): raise AssertionError('Preview attempted BLE')
+        monkeypatch.setattr(adapter,'async_ble_device_from_address',no_ble)
+        for device_id in (None,''):
+            r=await studio.preview(device_id,b'image',Settings())
+            assert r['profile']=='offline_spectra6_800x480' and r['preview']=='png'
+        assert calls==[(cfg,Settings(),None)]*2
+        for settings in (Settings(mode='colour24'),Settings(palette='custom')):
+            with pytest.raises(ValueError,match='Offline Spectra 6'): await studio.preview(None,b'image',settings)
+        with pytest.raises(ValueError,match='simulation cannot send'): await studio.send('',b'image',Settings())
+        with pytest.raises(ValueError,match='simulation cannot send'): await studio.save_palette('', 'test', [],22)
+        assert not studio.data['history'] and not studio.jobs
+    asyncio.run(run())
+
+
+def test_preview_real_device_does_not_fall_back(adapter,monkeypatch):
+    async def run():
+        cfg=types.SimpleNamespace(displays=[object()]); studio,_,_=discovery_fixture(adapter,monkeypatch,[cfg])
+        def prep(data,config,s,p):
+            assert config is cfg; return {'preview':'image'},object()
+        monkeypatch.setattr(adapter,'prepare',prep)
+        assert (await studio.preview('d0',b'image',Settings()))['profile']=='native_cached'
+        with pytest.raises(ValueError,match='Unknown Home Assistant device'): await studio.preview('stale',b'image',Settings())
+    asyncio.run(run())

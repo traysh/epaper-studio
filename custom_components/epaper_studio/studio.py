@@ -6,13 +6,16 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from importlib.metadata import version
 import uuid
+import logging
 from homeassistant.components.bluetooth import async_ble_device_from_address
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
 from .const import DOMAIN, VERSION, HISTORY_LIMIT
-from .pipeline import Settings, PRESETS, prepare, load_image, validate_palette, decode64
+from .pipeline import Settings, PRESETS, prepare, load_image, validate_palette, decode64, offline_spectra_config
 
+
+_LOGGER = logging.getLogger(__name__)
 
 class Studio:
     def __init__(self,hass):
@@ -28,25 +31,63 @@ class Studio:
     async def load(self):
         self.data.update(await self.store.async_load() or {})
 
+    def native_entries(self):
+        return self.hass.config_entries.async_entries("opendisplay")
+
+    @staticmethod
+    def loaded_config(e):
+        if e.state != ConfigEntryState.LOADED:
+            return None
+        cfg = getattr(getattr(e, "runtime_data", None), "device_config", None)
+        return cfg if cfg is not None and getattr(cfg, "displays", None) else None
+
     def entries(self):
-        return {e.entry_id:e for e in self.hass.config_entries.async_entries("opendisplay") if e.state is ConfigEntryState.LOADED and getattr(getattr(e,"runtime_data",None),"device_config",None) is not None}
+        return {e.entry_id:e for e in self.native_entries() if self.loaded_config(e) is not None}
 
     def entry(self,device_id):
+        if not isinstance(device_id, str) or not device_id:
+            raise ValueError("Select a real loaded native OpenDisplay device; simulation cannot send or calibrate")
         device=dr.async_get(self.hass).async_get(device_id)
         if device is None: raise ValueError("Unknown Home Assistant device")
         matches=[e for k,e in self.entries().items() if k in device.config_entries]
         if len(matches)!=1: raise ValueError("Select a loaded native OpenDisplay device")
         return matches[0]
 
+    def discovery(self):
+        """Never let optional device metadata hide presets or offline previews."""
+        result=[]; diagnostics=[]
+        try:
+            native=self.native_entries()
+            registry=list(dr.async_get(self.hass).devices.values())
+        except Exception as err:
+            _LOGGER.exception("OpenDisplay discovery failed")
+            return [], [{"state":"error", "reason":f"Discovery failed: {type(err).__name__}"}]
+        for e in native:
+            info={"name":e.title, "state":str(e.state), "reason":""}
+            diagnostics.append(info)
+            try:
+                cfg=self.loaded_config(e)
+                if cfg is None:
+                    info["reason"]="Native entry not loaded or missing cached display configuration"
+                    continue
+                matches=[d for d in registry if e.entry_id in d.config_entries]
+                if not matches:
+                    info["reason"]="Native entry has no device registry record"
+                    continue
+                disp=cfg.displays[0]; modes=["full"]
+                if any(str(getattr(m,"name","")).lower()=="colour24" for m in (getattr(cfg,"display_modes",None) or ())):
+                    modes.append("colour24")
+                task=getattr(e.runtime_data,"upload_task",None)
+                for d in matches:
+                    result.append({"id":d.id,"name":d.name_by_user or d.name or e.title,"width":disp.pixel_width,"height":disp.pixel_height,"modes":modes,"busy":bool(task and not task.done())})
+                info["reason"]="Available"
+            except Exception as err:
+                _LOGGER.exception("OpenDisplay entry discovery failed")
+                info["reason"]=f"Could not read device metadata: {type(err).__name__}"
+        return result,diagnostics
+
     def devices(self):
-        entries=self.entries(); result=[]
-        for d in dr.async_get(self.hass).devices.values():
-            for k in d.config_entries & entries.keys():
-                e=entries[k]; cfg=e.runtime_data.device_config; disp=cfg.displays[0]
-                modes=["full"]
-                if any(getattr(m,"name","")=="colour24" for m in getattr(cfg,"display_modes",())): modes.append("colour24")
-                result.append({"id":d.id,"name":d.name_by_user or d.name or e.title,"width":disp.pixel_width,"height":disp.pixel_height,"modes":modes,"busy":bool(getattr(e.runtime_data,"upload_task",None) and not e.runtime_data.upload_task.done())})
-        return result
+        return self.discovery()[0]
 
     def palette(self,s,device_id):
         if not s.palette: return None
@@ -58,7 +99,8 @@ class Studio:
         return p["rgb"]
 
     def public_state(self):
-        return {"devices":self.devices(),"presets":PRESETS|self.data["presets"],"palettes":self.data["palettes"],"history":[{k:v for k,v in h.items() if k not in ("source","preview","original","result_photo")} for h in self.data["history"]],"library":version("py-opendisplay"),"version":VERSION,"jobs":self.jobs}
+        devices, diagnostics = self.discovery()
+        return {"devices":devices,"discovery":diagnostics,"presets":PRESETS|self.data["presets"],"palettes":self.data["palettes"],"history":[{k:v for k,v in h.items() if k not in ("source","preview","original","result_photo")} for h in self.data["history"]],"library":version("py-opendisplay"),"version":VERSION,"jobs":self.jobs}
 
     async def save_preset(self,name,raw):
         if not isinstance(name,str) or not name.strip() or len(name)>80 or name in PRESETS: raise ValueError("Invalid or reserved preset name")
@@ -77,10 +119,15 @@ class Studio:
             self.data["palettes"][name]={"device_id":device_id,"rgb":rgb,"temperature":temperature}; await self.store.async_save(self.data)
 
     async def preview(self,device_id,data,s):
-        e=self.entry(device_id); p=self.palette(s,device_id)
+        if device_id is None or device_id == "":
+            if s.mode != "full" or s.palette:
+                raise ValueError("Offline Spectra 6 simulation supports six native colours and the panel default palette only; select a real display for other modes")
+            cfg=offline_spectra_config(); p=None; profile="offline_spectra6_800x480"
+        else:
+            e=self.entry(device_id); cfg=e.runtime_data.device_config; p=self.palette(s,device_id); profile="native_cached"
         async with self.processing:
-            result,_=await self.hass.async_add_executor_job(prepare,data,e.runtime_data.device_config,s,p)
-        return result
+            result,_=await self.hass.async_add_executor_job(prepare,data,cfg,s,p)
+        return {**result,"profile":profile}
 
     async def record(self,rec):
         async with self.storage_lock:

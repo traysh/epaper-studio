@@ -17,3 +17,8 @@ Review date: 2026-12-28. Library main is not guaranteed identical to Core's pinn
 - https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/device/api.py — `DisplayView.show` compression and transaction/drive_write path. Private bridge version-gated to 8.3.1; no firmware writes.
 - https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/palettes/ideal_bwgbry.json — confirmed six-ink order.
 - Real dependency test added to CI, not executed in offline container.
+
+## v0.1.2 audit
+- Core 2026.12.3 native setup creates a device registry record using the native entry ID and stores the interrogated `GlobalConfig` in `entry.runtime_data.device_config`: https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/components/opendisplay/__init__.py
+- 8.3.1 single-pass preparation and preview accept config-shaped data (`displays`, `display_panels`, dimensions, rotation, colour scheme, panel IC, ppi). Offline simulation uses those same code paths, not a separate dithering implementation. https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/device/imaging.py
+- `BWGBRY=4`, `BWGBRY_SPLIT=8` in https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/models/enums.py. No wire data from the synthetic profile may be transmitted. `prepare_multipass` in that pinned version rejects non-BWRY16 schemes; no proof of Spectra 6 colour24 support in that release.

@@ -155,6 +155,21 @@ def legacy_custom_prepare(im, config, kw):
     return frames, compress_image_data(frames, level=6, window_bits=FIRMWARE_ZLIB_WINDOW_BITS), processed
 
 
+def offline_spectra_config():
+    """Preview-only profile, not a live device or an upload configuration.
+
+    The native preparation API accepts a config-shaped object. Panel 35 is
+    the 7.3-inch Spectra 6 preset; use six native inks, no guessed drive data.
+    """
+    from types import SimpleNamespace
+    from opendisplay import ColorScheme, Rotation
+    display = SimpleNamespace(pixel_width=800, pixel_height=480,
+        rotation_enum=Rotation.ROTATE_0, color_scheme=ColorScheme.BWGBRY.value,
+        instance_number=0, panel_ic_type=35, ppi=128)
+    return SimpleNamespace(displays=[display], display_panels=[],
+        display_modes=[], display_calibrations=[])
+
+
 def prepare(data, config, s, raw_palette=None):
     import opendisplay as od
     im=load_image(data)

@@ -15,3 +15,8 @@ Report Core version, py-opendisplay version shown in panel, firmware version, ex
 
 ### v0.1.1 preview regression
 Select native device, load the local reference photo, select baseline, click Render preview. The image appears without BLE traffic; if processing fails, an actionable error appears beside the button. Compare four algorithms, including hyphenated names. Test all previously listed cases; do not treat preview success as a physical result. Verify 24-colour three-pass preparation and custom palette on actual HA before declaring supported.
+
+### v0.1.2 discovery regression
+1. With an already configured native device, open the panel after HA restart; a real display should be selected and baseline preset visible. Click Refresh devices. If no real device is listed, expand OpenDisplay discovery diagnostics and capture the reason or visible RPC error. Do not assume the native device is absent solely from a cropped screenshot.
+2. Select the simulation-only profile, upload the same photo and render/compare six colours; preview must be 800×480 at rotation 0, without BLE traffic. File name remains shown after rendering. Send and physical calibration must be disabled and reject direct backend calls. Colour24/custom palettes require real device configuration; no silent approximation.
+3. Test an initial failed discovery request followed by a file upload: discovery error must persist and refresh must recover. Test missing registry/cache or optional drive modes, then recovery. Explicit simulation selection remains on refresh; target changes invalidate preview. A stale nonempty device ID must fail on backend, not resolve to simulation. Verify real-device rendering and physical baseline send after selecting the real target, and rerun all prior checks.

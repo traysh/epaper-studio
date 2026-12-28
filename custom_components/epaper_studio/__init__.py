@@ -27,7 +27,7 @@ async def rpc(hass,connection,msg):
     try:
         result=None
         if op=="state": result=studio.public_state()
-        elif op=="preview": result=await studio.preview(a["device_id"],decode64(a["image"]),Settings.parse(a.get("settings")))
+        elif op=="preview": result=await studio.preview(a.get("device_id"),decode64(a["image"]),Settings.parse(a.get("settings")))
         elif op=="send": result=await studio.send(a["device_id"],decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"))
         elif op=="save_preset": await studio.save_preset(a["name"],a["settings"])
         elif op=="save_palette": await studio.save_palette(a["device_id"],a["name"],a["rgb"],a["temperature"])

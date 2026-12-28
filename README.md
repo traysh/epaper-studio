@@ -1,6 +1,6 @@
 # ePaper Studio
 
-A local, admin-only photo lab for Home Assistant's native OpenDisplay integration. Designed around the Seeed EN04 + 7.3-inch Spectra 6 (800×480) running OpenDisplay 3.x. Other devices are not hardware-tested. Version 0.1.1 is a **developer preview**.
+A local, admin-only photo lab for Home Assistant's native OpenDisplay integration. Designed around the Seeed EN04 + 7.3-inch Spectra 6 (800×480) running OpenDisplay 3.x. Other devices are not hardware-tested. Version 0.1.2 is a **developer preview**.
 
 ## Install
 
@@ -58,3 +58,11 @@ See [specification and regression checklist](docs/SPEC.md), [physical acceptance
 - UI preset/setting keys remain hyphenated for existing records, but the upstream enum requires snake_case.
 - Errors are now displayed near Render preview/Send, and invalid empty responses are rejected.
 - Added explicit 8.3.1 preparation and send adapters; real-wheel contract checks in CI. Local offline tests do not substitute for actual HA/BLE validation.
+
+### v0.1.2 discovery and offline preview
+
+- The Display selector always includes a preview-only Spectra 6 7.3-inch profile (800×480, six native colours, panel 35, rotation 0). Preview and Compare can run with no loaded native device. This is a simulation, not a reading from the physical display. Select a real device for its cached configuration, device calibration or multipass mode. Sending and calibration remain unavailable in simulation; the backend rejects them too.
+- Device discovery tolerates absent optional drive-mode metadata, reports missing cache/registry records and entry state, and isolates metadata failures instead of hiding presets and all devices. A discovery RPC failure remains visible after loading a photo. Refresh devices retries discovery, selects the first available real device by default, and preserves an explicitly chosen simulation profile. A changed target invalidates the old preview.
+- File selection survives the UI rebuild; the retained filename is shown even if the native file chooser resets. Existing settings, BLE ownership, storage and baseline are unchanged.
+- If a real device is missing, expand **OpenDisplay discovery diagnostics** at the top and report the entry state/reason (or the discovery RPC error). Also check Home Assistant logs. No new firmware or re-pairing is required.
+- The exact cause of the reported missing-device selection on the user's HA is not yet confirmed. Offline preview does not fix a failed server RPC, and is restricted to the six-colour profile. The 8.3.1 multipass encoder rejects schemes other than BWRY16; Spectra 6 Colour24 requires a compatible newer encoder before it can be considered supported. No fallback to six colours on an explicit multipass request.
