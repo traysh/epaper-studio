@@ -42,6 +42,7 @@ async def rpc(hass,connection,msg):
         else: raise ValueError("Unknown operation")
         connection.send_result(msg["id"],result)
     except (ValueError,RuntimeError,KeyError,TypeError) as err:
+        _LOGGER.warning("Studio operation %s failed (%s): %s",op,type(err).__name__,str(err)[:400] if op in ("preview", "state") else "See panel error")
         connection.send_error(msg["id"],"studio_error",str(err)[:400])
     except Exception as err:
         _LOGGER.warning("Studio operation %s failed: %s",op,type(err).__name__)

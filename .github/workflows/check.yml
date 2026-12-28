@@ -12,3 +12,12 @@ jobs:
       - run: python -m pytest -q
       - run: python -m compileall -q custom_components
       - run: node --check custom_components/epaper_studio/frontend/panel.js
+  upstream-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install 'py-opendisplay==8.3.1' pytest
+      - run: REQUIRE_OPENDISPLAY=1 python -m pytest -q tests/test_real_library.py

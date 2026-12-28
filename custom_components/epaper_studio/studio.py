@@ -132,7 +132,7 @@ class Studio:
 
     async def _send(self,e,device_id,data,s,p,temperature):
         import opendisplay as od
-        from .pipeline import checked_kwargs
+        from .pipeline import checked_kwargs, LegacyDriveFrames
         rec={"id":uuid.uuid4().hex,"device_id":device_id,"at":datetime.now(timezone.utc).isoformat(),"settings":asdict(s),"temperature":temperature,"library":version("py-opendisplay"),"studio_version":VERSION,"status":"failed","source":base64.b64encode(data).decode(),"palette_rgb":p}
         try:
             address=e.unique_id
@@ -154,8 +154,20 @@ class Studio:
                     job=self.jobs.get(device_id)
                     if job: job.update(done=done,total=total)
                 if s.mode=="colour24":
-                    fn=dev.display.show_prepared
-                    reported=await fn(prepared,**checked_kwargs(fn,{"progress_callback":progress}))
+                    if isinstance(prepared, LegacyDriveFrames):
+                        # Exact 8.3.1 drive-write path from DisplayView.show, reusing already prepared frames.
+                        from opendisplay.device.drive_write import drive_write
+                        from opendisplay.encoding import compress_image_data, FIRMWARE_ZLIB_WINDOW_BITS
+                        uploader=dev.legacy._uploader
+                        stream=None
+                        if uploader.supports_compression:
+                            from functools import partial
+                            stream=await self.hass.async_add_executor_job(partial(compress_image_data,prepared.frames,level=6,window_bits=FIRMWARE_ZLIB_WINDOW_BITS))
+                        async with dev.legacy._transaction():
+                            reported=await drive_write(uploader,dev.legacy._channel,prepared.mode,prepared.frames,stream=stream,refresh=od.RefreshMode.FULL,progress_callback=progress)
+                    else:
+                        fn=dev.display.show_prepared
+                        reported=await fn(prepared,**checked_kwargs(fn,{"progress_callback":progress}))
                     rec["reported_panel_temperature"]=reported if type(reported) in (int,float) else None
                 else:
                     fn=getattr(dev.legacy,"upload_prepared_image",None)

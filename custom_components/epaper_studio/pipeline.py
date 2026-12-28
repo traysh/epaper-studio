@@ -121,7 +121,7 @@ def checked_kwargs(func, kwargs):
 
 def options(s, raw_palette=None):
     from opendisplay import DitherMode, FitMode, Rotation
-    kw=dict(dither_mode=DitherMode(s.dither), fit=FitMode[s.fit.upper()], rotate=Rotation(s.rotation))
+    kw=dict(dither_mode=DitherMode(s.dither.replace("-", "_")), fit=FitMode[s.fit.upper()], rotate=Rotation(s.rotation))
     if s.exposure!=1: kw["exposure"]=s.exposure
     if s.saturation!=1: kw["saturation"]=s.saturation
     if not s.serpentine: kw["serpentine"]=False
@@ -131,19 +131,56 @@ def options(s, raw_palette=None):
     return kw
 
 
+@dataclass(frozen=True)
+class LegacyDriveFrames:
+    """8.3.1 has no public prepared-drive wrapper; keep exact encoded frames."""
+    mode: object
+    frames: bytes
+
+
+def legacy_custom_prepare(im, config, kw):
+    """8.3.1 single-pass Spectra 6 adapter; no second dithering or global monkeypatch."""
+    from epaper_dithering import DitherOptions, dither_image
+    from opendisplay.device.imaging import _capabilities_from_config, _fit_for_display, _resolve_dbs
+    from opendisplay.encoding import encode_image, compress_image_data, FIRMWARE_ZLIB_WINDOW_BITS
+    caps = _capabilities_from_config(config)
+    if int(caps.color_scheme) not in (4, 8):
+        raise ValueError("Custom palettes currently support Spectra 6 only")
+    fitted = _fit_for_display(im, caps, kw["rotate"], kw["fit"])
+    opts = {k: v for k, v in kw.items() if k not in ("rotate", "fit", "palette", "use_measured_palettes", "dither_mode", "dbs")}
+    opts["mode"] = kw["dither_mode"]
+    opts["dbs"] = _resolve_dbs(kw.get("dbs"), config.displays[0])
+    processed = dither_image(fitted, kw["palette"], DitherOptions(**opts))
+    frames = encode_image(processed, caps.color_scheme)
+    return frames, compress_image_data(frames, level=6, window_bits=FIRMWARE_ZLIB_WINDOW_BITS), processed
+
+
 def prepare(data, config, s, raw_palette=None):
     import opendisplay as od
     im=load_image(data)
     kw=options(s,raw_palette)
     if s.mode=="colour24":
         fn=getattr(od,"prepare_drive_mode",None)
-        if fn is None: raise RuntimeError("Installed py-opendisplay has no multipass preparation API")
-        prepared=fn(im,config,s.mode,**checked_kwargs(fn,kw))
-        processed=prepared.processed
+        if fn is not None:
+            prepared=fn(im,config,s.mode,**checked_kwargs(fn,kw))
+            processed=prepared.processed
+        elif getattr(od, "__version__", None) == "8.3.1":
+            from opendisplay.device.imaging import prepare_multipass
+            instance = config.displays[0].instance_number
+            mode = next((m for m in config.display_modes if m.name.lower()==s.mode and m.instance_number==instance), None)
+            if mode is None or mode.passes != 3:
+                raise RuntimeError("Cached configuration has no three-pass colour24 mode; reload native OpenDisplay")
+            frames, processed = prepare_multipass(im, config, mode, **checked_kwargs(prepare_multipass,kw))
+            prepared = LegacyDriveFrames(mode, frames)
+        else:
+            raise RuntimeError("Installed py-opendisplay has no supported multipass preparation API")
     else:
         fn=od.prepare_image
         if not s.measured: kw["use_measured_palettes"]=False
-        prepared=fn(im,config=config,**checked_kwargs(fn,kw))
+        if raw_palette is not None and "palette" not in inspect.signature(fn).parameters and getattr(od,"__version__",None)=="8.3.1":
+            prepared=legacy_custom_prepare(im,config,kw)
+        else:
+            prepared=fn(im,config=config,**checked_kwargs(fn,kw))
         _,_,processed=prepared
     preview=od.preview_image(processed,config=config,rotate=kw["rotate"])
     return {"preview":png64(preview), "original":original_preview(im), "sha256":hashlib.sha256(data).hexdigest()},prepared

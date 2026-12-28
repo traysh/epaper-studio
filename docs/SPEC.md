@@ -24,3 +24,9 @@
 - Calibration of 24-colour entries at room temperature with preservation of firmware pass code mapping. Correct camera white and illuminant, support instrument measurements; explicit temperature band selection.
 - Adaptive presets only after actual multi-photo benchmark; benchmark cyan/magenta, shadow texture, skin/fur, neutrals, saturated colours, text and battery cost. Keep baseline through each iteration. Support reference images and quantitative perceptual scoring without assuming phone RGB is ground truth.
 - More panels, media browser for sidebar, URL support with access restrictions, richer progress reporting, persistent preview-only experiment comparison, export/import lab records, full HA integration tests. Do not advertise planned items as shipped.
+
+## Regression record: v0.1.0 preview (2026-12-28)
+
+- User installed successfully; reported Render preview produces no visible result. No logs provided. Confirmed contract defect: Studio passed hyphenated dithering names to upstream `DitherMode`, whereas HA's pinned stack uses snake_case (e.g. `floyd_steinberg`). Keep persisted keys stable; translate only at adapter boundary. This defect is a likely explanation, not a confirmed on-device diagnosis.
+- Upstream 8.3.1 lacks `prepare_drive_mode`, `show_prepared`, and the custom-palette keyword of main. Isolate compatibility paths by exact version, preserve actual frames and device mode indices, never redither or silently downgrade.
+- Status/error must be visible beside operation controls, not solely above the fold. A successful response must contain actual image payloads. Validate all existing invariants and run real pinned wheel in CI.

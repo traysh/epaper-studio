@@ -1,0 +1,32 @@
+"""Offline rendering with real HA-pinned wheel. Required in CI, optional locally."""
+import base64
+import io
+import os
+from types import SimpleNamespace
+import pytest
+from PIL import Image
+from studio_under_test.pipeline import ALGORITHMS, Settings, prepare, swatches
+
+
+def test_real_831_baseline_and_algorithms():
+    if os.environ.get('REQUIRE_OPENDISPLAY') == '1':
+        import opendisplay as od
+    else:
+        od=pytest.importorskip('opendisplay')
+    assert od.__version__=='8.3.1'
+    d=SimpleNamespace(pixel_width=80,pixel_height=48,rotation_enum=od.Rotation.ROTATE_0,color_scheme=4,instance_number=0,panel_ic_type=35,ppi=127)
+    cfg=SimpleNamespace(displays=[d],display_panels=[])
+    im=Image.new('RGB',(80,48),(121,167,185))
+    b=io.BytesIO();im.save(b,format='PNG');data=b.getvalue()
+    for name in ALGORITHMS:
+        result,prepared=prepare(data,cfg,Settings(dither=name))
+        assert len(prepared[0])==80*48//2
+        assert Image.open(io.BytesIO(base64.b64decode(result['preview']))).size==(80,48)
+    # Native baseline exact bytes, independent of Studio's options translation.
+    expected=od.prepare_image(im,config=cfg,dither_mode=od.DitherMode('floyd_steinberg'),fit=od.FitMode.CONTAIN,rotate=od.Rotation.ROTATE_0)
+    _,actual=prepare(data,cfg,Settings())
+    assert actual[0]==expected[0]
+    rgb=[[15,14,13],[230,231,232],[230,215,5],[200,40,30],[20,35,160],[25,140,35]]
+    _,custom=prepare(swatches(80,48),cfg,Settings(dither='none',palette='test'),rgb)
+    assert len(custom[0])==80*48//2
+    assert list(custom[2].getdata())[0]==0

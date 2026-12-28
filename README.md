@@ -1,6 +1,6 @@
 # ePaper Studio
 
-A local, admin-only photo lab for Home Assistant's native OpenDisplay integration. Designed around the Seeed EN04 + 7.3-inch Spectra 6 (800×480) running OpenDisplay 3.x. Other devices are not hardware-tested. Version 0.1.0 is a **developer preview**.
+A local, admin-only photo lab for Home Assistant's native OpenDisplay integration. Designed around the Seeed EN04 + 7.3-inch Spectra 6 (800×480) running OpenDisplay 3.x. Other devices are not hardware-tested. Version 0.1.1 is a **developer preview**.
 
 ## Install
 
@@ -38,7 +38,7 @@ Use the HA action editor to select a device and local media. The action accepts 
 ## Compatibility and limitations
 
 - Reuses the native integration's installed `py-opendisplay` rather than pinning a second, potentially incompatible library. Core 2026.12.3 pins 8.3.1. Source contracts were checked against Core 2026.12.3 and the upstream library's current documentation/source; the exact 8.3.1 wheel was not available in the development sandbox. Features check for the required API and raise clear errors rather than silently dropping controls or re-dithering a preview. This is a hardware validation candidate, not an end-to-end certified release.
-- A single-pass transmission uses `prepare_image` + `legacy.upload_prepared_image`; a multipass transmission uses `prepare_drive_mode` + `display.show_prepared`. The latter requires firmware-advertised `colour24`, uses its own calibration and has three passes. At 21–23 °C it may shift colours or be rejected by firmware; no automatic fallback. The documented multipass API does not expose tone/gamut/DBS/shadows/highlights or custom palette. Those controls are disabled and validated server-side. No firmware or waveforms are modified.
+- A single-pass transmission uses `prepare_image` + `legacy.upload_prepared_image`; a multipass transmission uses `prepare_drive_mode` + `display.show_prepared` when available; the version-gated 8.3.1 adapter uses `prepare_multipass` + the same drive-write path as upstream `DisplayView.show`. The latter requires firmware-advertised `colour24`, uses its own calibration and has three passes. At 21–23 °C it may shift colours or be rejected by firmware; no automatic fallback. The documented multipass API does not expose tone/gamut/DBS/shadows/highlights or custom palette. Those controls are disabled and validated server-side. No firmware or waveforms are modified.
 - Integration shares HA's native OpenDisplay `runtime_data.upload_task` slot, a private Core contract. Studio refuses to start while native or Studio upload is active; a native upload may cancel Studio's task by design. External BLE clients are not covered. Do not trigger native and Studio uploads simultaneously. If Core changes its runtime contract, Studio fails closed. Authentication keys remain in the native entry and are not exposed to the UI.
 - EPDOptimize is a JS library, not Python. Its actual engine, adaptive automatic presets, fully automated 24-colour calibration, spectrophotometer support, URL browser, and advanced quantitative scoring are **not implemented in 0.1.0**. See `docs/SPEC.md`. No approximated algorithm is labelled EPDOptimize.
 - First installation and hardware testing must be performed on the user's actual HA. Local tests use doubles for the upstream library, not a real BLE device.
@@ -53,3 +53,8 @@ node --check custom_components/epaper_studio/frontend/panel.js
 ```
 
 See [specification and regression checklist](docs/SPEC.md), [physical acceptance tests](docs/ACCEPTANCE.md), and [upstream references](docs/UPSTREAM.md).
+
+### v0.1.1 regression fix
+- UI preset/setting keys remain hyphenated for existing records, but the upstream enum requires snake_case.
+- Errors are now displayed near Render preview/Send, and invalid empty responses are rejected.
+- Added explicit 8.3.1 preparation and send adapters; real-wheel contract checks in CI. Local offline tests do not substitute for actual HA/BLE validation.

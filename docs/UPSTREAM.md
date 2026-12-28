@@ -10,3 +10,10 @@
 - https://developers.home-assistant.io/docs/frontend/custom-ui/custom-panel/ and https://contributors.home-assistant.io/frontend/custom-ui/panel/ — frontend panel.
 
 Review date: 2026-12-28. Library main is not guaranteed identical to Core's pinned release; exact installed wheel is not available in the offline development container. No dependency is downloaded at runtime by Studio itself.
+
+## v0.1.1 pinned-release audit
+- https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/components/opendisplay/services.yaml — snake_case names.
+- https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/device/imaging.py — `prepare_image` without custom palette, `prepare_multipass`, fitting, DBS, encoding.
+- https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/device/api.py — `DisplayView.show` compression and transaction/drive_write path. Private bridge version-gated to 8.3.1; no firmware writes.
+- https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/palettes/ideal_bwgbry.json — confirmed six-ink order.
+- Real dependency test added to CI, not executed in offline container.

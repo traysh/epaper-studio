@@ -12,3 +12,6 @@ Run before marking release stable. Use one display, USB power, no concurrent bro
 8. Call action from automation with local media and saved preset. Confirm display and no double dither. After tests, leave native baseline available as rollback.
 
 Report Core version, py-opendisplay version shown in panel, firmware version, exact settings and full HA error message (redact keys) on failure. The first hardware validation is outstanding.
+
+### v0.1.1 preview regression
+Select native device, load the local reference photo, select baseline, click Render preview. The image appears without BLE traffic; if processing fails, an actionable error appears beside the button. Compare four algorithms, including hyphenated names. Test all previously listed cases; do not treat preview success as a physical result. Verify 24-colour three-pass preparation and custom palette on actual HA before declaring supported.

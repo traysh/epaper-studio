@@ -39,7 +39,7 @@ def test_palette_order_and_validation():
 
 def fake_library(monkeypatch):
     od=types.ModuleType('opendisplay')
-    od.DitherMode=Enum('DitherMode',{'FLOYD_STEINBERG':'floyd-steinberg','STUCKI':'stucki'})
+    od.DitherMode=Enum('DitherMode',{'FLOYD_STEINBERG':'floyd_steinberg','STUCKI':'stucki'})
     od.FitMode=IntEnum('FitMode',{'CONTAIN':0,'COVER':1})
     od.Rotation=IntEnum('Rotation',{'ROTATE_0':0,'ROTATE_90':90})
     calls=[]
@@ -57,6 +57,7 @@ def test_full_prepared_not_redithered(monkeypatch):
     od,calls=fake_library(monkeypatch)
     result,prepared=prepare(swatches(30,20),object(),Settings.parse({'dbs':True,'tone':.3}),None)
     assert prepared[:2]==(b'raw',b'zip')
+    assert calls[0][1]['dither_mode'].value=='floyd_steinberg'
     assert calls[0][1]['dbs'] is True and calls[0][1]['tone']==.3
     assert len(result['sha256'])==64
     assert Image.open(io.BytesIO(base64.b64decode(result['preview']))).size==(30,20)
@@ -72,3 +73,24 @@ def test_multipass_returns_frames(monkeypatch):
 def test_unsupported_control_fails():
     def old_api(image): pass
     with pytest.raises(RuntimeError,match='dbs'): checked_kwargs(old_api,{'dbs':True})
+
+
+def test_831_multipass_adapter(monkeypatch):
+    from studio_under_test.pipeline import LegacyDriveFrames
+    od,calls=fake_library(monkeypatch)
+    od.__version__='8.3.1'
+    del od.prepare_drive_mode
+    module=types.ModuleType('opendisplay.device.imaging')
+    def prepare_multipass(im,config,mode,*,dither_mode,fit,rotate):
+        calls.append((mode.name,dither_mode.value))
+        return b'encoded passes',im.convert('RGB')
+    module.prepare_multipass=prepare_multipass
+    monkeypatch.setitem(sys.modules,'opendisplay.device.imaging',module)
+    mode=types.SimpleNamespace(name='colour24',instance_number=0,passes=3)
+    cfg=types.SimpleNamespace(displays=[types.SimpleNamespace(instance_number=0)],display_modes=[mode])
+    result,prepared=prepare(swatches(30,20),cfg,Settings(mode='colour24'))
+    assert isinstance(prepared,LegacyDriveFrames)
+    assert prepared.mode is mode and prepared.frames==b'encoded passes'
+    assert calls==[('colour24','floyd_steinberg')] and result['preview']
+    mode.passes=1
+    with pytest.raises(RuntimeError,match='three-pass'): prepare(swatches(30,20),cfg,Settings(mode='colour24'))
