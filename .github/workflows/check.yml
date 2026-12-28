@@ -1,0 +1,14 @@
+name: Checks
+on: [push, pull_request]
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install pillow pytest
+      - run: python -m pytest -q
+      - run: python -m compileall -q custom_components
+      - run: node --check custom_components/epaper_studio/frontend/panel.js

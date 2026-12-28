@@ -1,0 +1,181 @@
+"""HA adapter, bounded private history, and coordinated BLE writes."""
+from __future__ import annotations
+import asyncio
+import base64
+from dataclasses import asdict
+from datetime import datetime, timezone
+from importlib.metadata import version
+import uuid
+from homeassistant.components.bluetooth import async_ble_device_from_address
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.storage import Store
+from .const import DOMAIN, VERSION, HISTORY_LIMIT
+from .pipeline import Settings, PRESETS, prepare, load_image, validate_palette, decode64
+
+
+class Studio:
+    def __init__(self,hass):
+        self.hass=hass
+        self.store=Store(hass,1,DOMAIN,private=True)
+        self.data={"presets":{},"palettes":{},"history":[]}
+        self.storage_lock=asyncio.Lock()
+        self.processing=asyncio.Semaphore(1)
+        self.jobs={}
+        self.tasks=set()
+        self.closed=False
+
+    async def load(self):
+        self.data.update(await self.store.async_load() or {})
+
+    def entries(self):
+        return {e.entry_id:e for e in self.hass.config_entries.async_entries("opendisplay") if e.state is ConfigEntryState.LOADED and getattr(getattr(e,"runtime_data",None),"device_config",None) is not None}
+
+    def entry(self,device_id):
+        device=dr.async_get(self.hass).async_get(device_id)
+        if device is None: raise ValueError("Unknown Home Assistant device")
+        matches=[e for k,e in self.entries().items() if k in device.config_entries]
+        if len(matches)!=1: raise ValueError("Select a loaded native OpenDisplay device")
+        return matches[0]
+
+    def devices(self):
+        entries=self.entries(); result=[]
+        for d in dr.async_get(self.hass).devices.values():
+            for k in d.config_entries & entries.keys():
+                e=entries[k]; cfg=e.runtime_data.device_config; disp=cfg.displays[0]
+                modes=["full"]
+                if any(getattr(m,"name","")=="colour24" for m in getattr(cfg,"display_modes",())): modes.append("colour24")
+                result.append({"id":d.id,"name":d.name_by_user or d.name or e.title,"width":disp.pixel_width,"height":disp.pixel_height,"modes":modes,"busy":bool(getattr(e.runtime_data,"upload_task",None) and not e.runtime_data.upload_task.done())})
+        return result
+
+    def palette(self,s,device_id):
+        if not s.palette: return None
+        p=self.data["palettes"].get(s.palette)
+        if not p or p["device_id"]!=device_id: raise ValueError("Palette not found for this device")
+        cfg=self.entry(device_id).runtime_data.device_config
+        if getattr(cfg.displays[0],"color_scheme",None) not in (4,8):
+            raise ValueError("Custom palettes currently support Spectra 6 only")
+        return p["rgb"]
+
+    def public_state(self):
+        return {"devices":self.devices(),"presets":PRESETS|self.data["presets"],"palettes":self.data["palettes"],"history":[{k:v for k,v in h.items() if k not in ("source","preview","original","result_photo")} for h in self.data["history"]],"library":version("py-opendisplay"),"version":VERSION,"jobs":self.jobs}
+
+    async def save_preset(self,name,raw):
+        if not isinstance(name,str) or not name.strip() or len(name)>80 or name in PRESETS: raise ValueError("Invalid or reserved preset name")
+        s=Settings.parse(raw)
+        async with self.storage_lock:
+            if len(self.data["presets"])>=50 and name not in self.data["presets"]: raise ValueError("Preset limit reached")
+            self.data["presets"][name]=asdict(s); await self.store.async_save(self.data)
+
+    async def save_palette(self,device_id,name,rgb,temperature):
+        self.entry(device_id); rgb=validate_palette(rgb)
+        if not isinstance(name,str) or not name.strip() or len(name)>80: raise ValueError("Invalid palette name")
+        if type(temperature) not in (int,float) or not 0<=temperature<=50: raise ValueError("Invalid calibration temperature")
+        async with self.storage_lock:
+            if len(self.data["palettes"])>=50 and name not in self.data["palettes"]: raise ValueError("Palette limit reached")
+            if name in self.data["palettes"]: raise ValueError("Palette name already exists; choose a new versioned name")
+            self.data["palettes"][name]={"device_id":device_id,"rgb":rgb,"temperature":temperature}; await self.store.async_save(self.data)
+
+    async def preview(self,device_id,data,s):
+        e=self.entry(device_id); p=self.palette(s,device_id)
+        async with self.processing:
+            result,_=await self.hass.async_add_executor_job(prepare,data,e.runtime_data.device_config,s,p)
+        return result
+
+    async def record(self,rec):
+        async with self.storage_lock:
+            self.data["history"]=[rec]+self.data["history"][:HISTORY_LIMIT-1]
+            await self.store.async_save(self.data)
+
+    def get_history(self,id):
+        for h in self.data["history"]:
+            if h["id"]==id: return h
+        raise ValueError("Experiment no longer in history")
+
+    async def feedback(self,id,notes,photo=None):
+        if not isinstance(notes,str) or len(notes)>2000: raise ValueError("Notes too long")
+        if photo is not None:
+            data=decode64(photo); await self.hass.async_add_executor_job(load_image,data)
+        async with self.storage_lock:
+            h=self.get_history(id); h["notes"]=notes
+            if photo is not None: h["result_photo"]=photo
+            await self.store.async_save(self.data)
+
+    async def delete(self,kind,id):
+        async with self.storage_lock:
+            if kind=="history": self.data[kind]=[h for h in self.data[kind] if h["id"]!=id]
+            elif kind in ("presets","palettes"): self.data[kind].pop(id,None)
+            else: raise ValueError("Invalid collection")
+            await self.store.async_save(self.data)
+
+    async def send(self,device_id,data,s,temperature=None):
+        if self.closed: raise RuntimeError("Studio is unloading")
+        e=self.entry(device_id); runtime=e.runtime_data
+        if not hasattr(runtime,"upload_task"): raise RuntimeError("Unsupported native OpenDisplay runtime; refusing concurrent BLE access")
+        prev=runtime.upload_task
+        if device_id in self.jobs or (prev is not None and not prev.done()): raise RuntimeError("Display busy; wait for its current upload")
+        if temperature is not None and (type(temperature) not in (int,float) or not 0<=temperature<=50): raise ValueError("Invalid room temperature")
+        p=self.palette(s,device_id)
+        # No await between checking and reserving. Native uploads can cancel our child task.
+        task=asyncio.create_task(self._send(e,device_id,data,s,p,temperature))
+        self.tasks.add(task)
+        runtime.upload_task=task; self.jobs[device_id]={"state":"preparing","done":0,"total":0}
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling(): raise
+            raise RuntimeError("Upload interrupted by a native upload or integration unload") from None
+        finally:
+            if runtime.upload_task is task: runtime.upload_task=None
+            self.jobs.pop(device_id,None)
+            self.tasks.discard(task)
+
+    async def _send(self,e,device_id,data,s,p,temperature):
+        import opendisplay as od
+        from .pipeline import checked_kwargs
+        rec={"id":uuid.uuid4().hex,"device_id":device_id,"at":datetime.now(timezone.utc).isoformat(),"settings":asdict(s),"temperature":temperature,"library":version("py-opendisplay"),"studio_version":VERSION,"status":"failed","source":base64.b64encode(data).decode(),"palette_rgb":p}
+        try:
+            address=e.unique_id
+            if not address: raise RuntimeError("Native device has no BLE address")
+            ble=async_ble_device_from_address(self.hass,address,connectable=True)
+            if ble is None: raise RuntimeError("Display not reachable via Home Assistant Bluetooth")
+            raw=e.data.get("encryption_key")
+            if raw is not None and (not isinstance(raw,str) or len(raw)!=32): raise RuntimeError("Invalid native encryption key; reauthenticate OpenDisplay")
+            key=bytes.fromhex(raw) if raw is not None else None
+            async with od.connect(address=address,ble_device=ble,encryption_key=key) as dev:
+                cfg=dev.config.cached
+                if not cfg or not cfg.displays: raise RuntimeError("Device has no display configuration")
+                if s.mode=="colour24" and s.mode not in dev.profile.drive_mode_names: raise RuntimeError("Firmware does not advertise colour24")
+                async with self.processing:
+                    result,prepared=await self.hass.async_add_executor_job(prepare,data,cfg,s,p)
+                rec.update(result)
+                self.jobs[device_id]["state"]="sending"
+                def progress(done,total):
+                    job=self.jobs.get(device_id)
+                    if job: job.update(done=done,total=total)
+                if s.mode=="colour24":
+                    fn=dev.display.show_prepared
+                    reported=await fn(prepared,**checked_kwargs(fn,{"progress_callback":progress}))
+                    rec["reported_panel_temperature"]=reported if type(reported) in (int,float) else None
+                else:
+                    fn=getattr(dev.legacy,"upload_prepared_image",None)
+                    if fn is None: raise RuntimeError("Installed library lacks prepared-image upload; not sending a second-dithered preview")
+                    await fn(prepared,**checked_kwargs(fn,{"progress_callback":progress}))
+                rec["status"]="sent"
+        except asyncio.CancelledError:
+            rec["status"]="interrupted"; rec["error"]="Upload cancelled; physical state unknown"
+            await self.record(rec); raise
+        except Exception as err:
+            # Never persist raw credential-bearing exceptions.
+            rec["error"]=type(err).__name__
+            if isinstance(err,(ValueError,RuntimeError)): rec["error"]+=": "+str(err)[:300]
+            await self.record(rec)
+            raise RuntimeError(rec["error"]) from None
+        await self.record(rec)
+        return {k:v for k,v in rec.items() if k!="source"}
+
+    async def close(self):
+        self.closed=True
+        tasks=list(self.tasks)
+        for task in tasks: task.cancel()
+        if tasks: await asyncio.gather(*tasks,return_exceptions=True)

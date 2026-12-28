@@ -1,0 +1,12 @@
+# Reviewed contracts
+
+- Home Assistant 2026.12.3 native `opendisplay` manifest and implementation: https://github.com/home-assistant/core/tree/2026.12.3/homeassistant/components/opendisplay — native upload uses `runtime_data.upload_task`, connectable BLEDevice, native encryption key and legacy upload. Dependency 8.3.1. Default fit contain, tone 0, explicit Floyd–Steinberg in our baseline.
+- https://github.com/OpenDisplay/py-opendisplay/blob/main/docs/image-pipeline.md — preparation, enums and preview.
+- https://github.com/OpenDisplay/py-opendisplay/blob/main/docs/drive-modes.md — firmware-provided drive modes, prepared frames, temperature substitutions.
+- https://github.com/OpenDisplay/py-opendisplay/blob/main/src/opendisplay/device/imaging.py — prepare_image and prepare_drive_mode signatures, only supported multipass knobs.
+- https://github.com/OpenDisplay/py-opendisplay/blob/main/src/opendisplay/device/facade.py — prepared single-pass upload.
+- https://github.com/OpenDisplay/py-opendisplay/blob/main/docs/palettes.md — fixed ink index and measured palette creation.
+- https://github.com/paperlesspaper/epdoptimize — JS reference for a future processing engine, not included or used by v0.1.0.
+- https://developers.home-assistant.io/docs/frontend/custom-ui/custom-panel/ and https://contributors.home-assistant.io/frontend/custom-ui/panel/ — frontend panel.
+
+Review date: 2026-12-28. Library main is not guaranteed identical to Core's pinned release; exact installed wheel is not available in the offline development container. No dependency is downloaded at runtime by Studio itself.

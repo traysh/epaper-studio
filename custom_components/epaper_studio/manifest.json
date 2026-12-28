@@ -1,0 +1,13 @@
+{
+  "domain": "epaper_studio",
+  "name": "ePaper Studio",
+  "codeowners": ["@traysh"],
+  "config_flow": true,
+  "dependencies": ["bluetooth", "frontend", "http", "opendisplay", "panel_custom", "websocket_api", "media_source"],
+  "documentation": "https://github.com/traysh/epaper-studio",
+  "issue_tracker": "https://github.com/traysh/epaper-studio/issues",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "version": "0.1.0",
+  "requirements": []
+}

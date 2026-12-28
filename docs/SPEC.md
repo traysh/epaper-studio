@@ -1,0 +1,26 @@
+# Persistent specification — independent of implementation
+
+## Context and known physical evidence (2026-12-28)
+
+- Seeed EN04, Spectra 6 7.3-inch 800×480, OpenDisplay 3.x installed and native HA connection works. LiPo 5000 mAh purchased; not yet installed when tests were reported. Room 21–23 °C. Do not mistake MCU temperature for panel temperature.
+- Reference photo: two small dogs on saturated turquoise sofa with pink chevron cushion. Source supplied by user; kept out of public repository for privacy. Keep it as a local benchmark. Photo of six-colour native HA Floyd–Steinberg was judged reasonable/good, with visible stippling but natural detail. This is the preferred physical baseline, not a measured quantitative winner. Native action exact other settings were not recorded. Do not claim exact reproduction until recorded.
+- Initial colour24 reduced grain but showed posterization, crushed shadows and warm shift. Later multi-parameter tuning reduced shadows but washed out image and increased orange cast. Neutral retest still warm with muted cyan. Lighting and camera angle differed. No controlled colorimetric comparison exists. 24 colours are experimental, not intrinsically superior; recommendation 25–30 °C, apartment 21–23 °C.
+- Swatches showed insufficient cyan/magenta, many warm intermediate colours; camera RGB is not absolute colorimetry. Use stable illumination rather than requiring Swedish winter daylight. No new firmware/waveforms required for host experiments.
+
+## Invariants
+
+1. Keep native integration installed, owning discovery, authentication, sensors. No separate adapter setup, no key export, no dependency upgrade behind HA's back.
+2. Native six-colour Floyd–Steinberg with neutral controls is reference. Never silently change the baseline or substitute another mode when requested mode fails.
+3. Preview uses same preparation as transmission; send prepared frames, never pass already-dithered RGB to a second dither. No I/O for preview/compare. Live configuration read before encoding actual send.
+4. No automatic claim of physical success before library returns. Error/cancel status distinct; physical state may be unknown after interruption. Never send firmware/config writes.
+5. Every supported control is honoured or rejected explicitly. Experimental 24-colour mode uses firmware's frame mapping, three passes and existing palette; no arbitrary code ordering. Custom palette only correct fixed ink index order.
+6. No credentials/photos in public repository/logs, no third-party network. Admin-only UI/RPC. Bounded input dimensions, bytes, persistent records. CPU work in executor; single processing slot. Respect native upload ownership and cancellation. Do not take a device from other integration by mutating its config.
+7. Preserve experiment provenance (source hash, source, settings, palette RGB snapshot, library, studio version, room temp and physical assessment). Calibration temperature is metadata, not magic compensation. Distinguish preview from physical result. Regressions must be evaluated against all previous invariants, not only latest symptom.
+8. Reinstall/reload must not register duplicate panels or expose stale service; unload must cancel owned tasks, not native ones. Core private interfaces are isolated, reviewed on upgrade.
+
+## Planned, not shipped
+
+- Integrate original EPDOptimize JS (license, pinned package, reproducible bundled frontend or server runtime, source map and reference tests), compare calibrated six-colour output against native Floyd–Steinberg. Confirm actual wire encoding without second dither.
+- Calibration of 24-colour entries at room temperature with preservation of firmware pass code mapping. Correct camera white and illuminant, support instrument measurements; explicit temperature band selection.
+- Adaptive presets only after actual multi-photo benchmark; benchmark cyan/magenta, shadow texture, skin/fur, neutrals, saturated colours, text and battery cost. Keep baseline through each iteration. Support reference images and quantitative perceptual scoring without assuming phone RGB is ground truth.
+- More panels, media browser for sidebar, URL support with access restrictions, richer progress reporting, persistent preview-only experiment comparison, export/import lab records, full HA integration tests. Do not advertise planned items as shipped.

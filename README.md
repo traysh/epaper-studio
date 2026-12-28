@@ -1,0 +1,55 @@
+# ePaper Studio
+
+A local, admin-only photo lab for Home Assistant's native OpenDisplay integration. Designed around the Seeed EN04 + 7.3-inch Spectra 6 (800×480) running OpenDisplay 3.x. Other devices are not hardware-tested. Version 0.1.0 is a **developer preview**.
+
+## Install
+
+1. Install Home Assistant 2026.12.3 or later and add your display via **Settings → Devices & services → OpenDisplay**. Confirm that `opendisplay.upload_image` works first.
+2. Add this repository as a custom Integration repository in the Marketplace/HACS, install ePaper Studio, restart Home Assistant. Alternatively copy `custom_components/epaper_studio` into your HA configuration's `custom_components` directory and restart.
+3. Go to Settings → Devices & services → Add integration → **ePaper Studio**. Click Submit. Open the **ePaper Studio** sidebar item as an administrator.
+4. Select the existing display, choose a local JPEG/PNG/WebP (max 5 MiB / 25 megapixels), select a preset, render a preview, then send. Close the OpenDisplay web BLE connection first. No additional pairing or firmware installation.
+
+The repository metadata initially assumes GitHub owner `traysh` and repo `epaper-studio`. Update manifest documentation, issue_tracker and codeowners if your repository differs. The Marketplace/HACS custom repository installation is the intended route; inclusion in its default catalogue is not claimed.
+
+## Lab workflow
+
+- **Photos:** baseline Floyd–Steinberg, ten upstream algorithms, four-way offline comparison, fit/rotation, exposure/saturation, single-pass shadows/highlights/tone/gamut/DBS, measured or ideal palette. Preview uses the upstream prepared frame, not a generic approximation. It is still a simulation, not a guarantee of reflected colour.
+- **Calibration:** send a six-colour chart, photograph it straight-on with fixed white balance/exposure, click the six patches in the order shown (black, white, yellow, red, blue, green), edit the measured RGB values, name the palette and store temperature. Phone-derived RGB is approximate, not colorimetry. Use uniform illumination and a reference white; the tool does not automatically correct the camera or illuminant. Custom palette is bound to the selected device and used in single-pass Spectra 6 only.
+- **Experiments:** last 12 transmission attempts; original bytes, original preview, processed preview, exact settings, palette snapshot, SHA-256, software versions, temperature, status, physical photograph and notes. Failed/cancelled attempts are not marked sent. Reuse an original and settings, save evaluations, delete records. Preview-only comparisons are not automatically persisted. The bounded history is stored in private HA `.storage/epaper_studio`, not in public `/local`. Backups may contain personal photos. Delete history before sharing backups. Uninstall retains storage for possible reinstall.
+- **Presets:** baseline, photo (experimental single-pass adjustments), colour24 (experimental), dashboard, plus custom settings. None besides the native baseline has been validated on this particular physical panel. Presets are explicit; no unvalidated automatic quality ranking.
+
+## Automation
+
+```yaml
+action: epaper_studio.upload_image
+data:
+  device_id: YOUR_NATIVE_OPENDISPLAY_DEVICE_ID
+  image:
+    media_content_id: media-source://media_source/local/photo.jpg
+    media_content_type: image/jpeg
+  preset: baseline
+  settings:
+    fit: cover
+  temperature: 22
+```
+
+Use the HA action editor to select a device and local media. The action accepts local media sources and uploaded media objects supported by HA, not arbitrary remote URLs. The service uses the same pipeline as the lab. Only administrators may call it directly; trusted system automations can call it without a user context.
+
+## Compatibility and limitations
+
+- Reuses the native integration's installed `py-opendisplay` rather than pinning a second, potentially incompatible library. Core 2026.12.3 pins 8.3.1. Source contracts were checked against Core 2026.12.3 and the upstream library's current documentation/source; the exact 8.3.1 wheel was not available in the development sandbox. Features check for the required API and raise clear errors rather than silently dropping controls or re-dithering a preview. This is a hardware validation candidate, not an end-to-end certified release.
+- A single-pass transmission uses `prepare_image` + `legacy.upload_prepared_image`; a multipass transmission uses `prepare_drive_mode` + `display.show_prepared`. The latter requires firmware-advertised `colour24`, uses its own calibration and has three passes. At 21–23 °C it may shift colours or be rejected by firmware; no automatic fallback. The documented multipass API does not expose tone/gamut/DBS/shadows/highlights or custom palette. Those controls are disabled and validated server-side. No firmware or waveforms are modified.
+- Integration shares HA's native OpenDisplay `runtime_data.upload_task` slot, a private Core contract. Studio refuses to start while native or Studio upload is active; a native upload may cancel Studio's task by design. External BLE clients are not covered. Do not trigger native and Studio uploads simultaneously. If Core changes its runtime contract, Studio fails closed. Authentication keys remain in the native entry and are not exposed to the UI.
+- EPDOptimize is a JS library, not Python. Its actual engine, adaptive automatic presets, fully automated 24-colour calibration, spectrophotometer support, URL browser, and advanced quantitative scoring are **not implemented in 0.1.0**. See `docs/SPEC.md`. No approximated algorithm is labelled EPDOptimize.
+- First installation and hardware testing must be performed on the user's actual HA. Local tests use doubles for the upstream library, not a real BLE device.
+
+## Development
+
+```sh
+python -m pip install pillow pytest
+python -m pytest -q
+python -m compileall -q custom_components
+node --check custom_components/epaper_studio/frontend/panel.js
+```
+
+See [specification and regression checklist](docs/SPEC.md), [physical acceptance tests](docs/ACCEPTANCE.md), and [upstream references](docs/UPSTREAM.md).
