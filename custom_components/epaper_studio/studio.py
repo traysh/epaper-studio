@@ -26,6 +26,8 @@ class Studio:
         self.processing=asyncio.Semaphore(1)
         self.jobs={}
         self.tasks=set()
+        self.requests={}
+        self.request_tasks=set()
         self.closed=False
 
     async def load(self):
@@ -155,6 +157,57 @@ class Studio:
             else: raise ValueError("Invalid collection")
             await self.store.async_save(self.data)
 
+    def send_status(self,request_id):
+        """Small, repeatable receipt; never initiate or repeat a physical write."""
+        self.validate_request_id(request_id)
+        receipt=self.requests.get(request_id)
+        if receipt is None:
+            return {"request_id":request_id,"status":"unknown"}
+        progress=self.jobs.get(receipt["device_id"],{}) if receipt["status"]=="running" else {}
+        return {**receipt,"progress":dict(progress)}
+
+    @staticmethod
+    def validate_request_id(request_id):
+        if not isinstance(request_id,str) or len(request_id)!=32 or any(c not in "0123456789abcdef" for c in request_id):
+            raise ValueError("Invalid upload request ID")
+
+    def start_send(self,request_id,device_id,data,s,temperature=None):
+        self.validate_request_id(request_id)
+        if request_id in self.requests:
+            return self.send_status(request_id)
+        if self.closed: raise RuntimeError("Studio is unloading")
+        self.entry(device_id)
+        if any(r["device_id"]==device_id and r["status"]=="running" for r in self.requests.values()):
+            raise RuntimeError("Display busy; wait for its current upload")
+        if len(self.requests)>=32:
+            old=next((k for k,r in self.requests.items() if r["status"]!="running"),None)
+            if old is None: raise RuntimeError("Too many active uploads")
+            del self.requests[old]
+        receipt={"request_id":request_id,"device_id":device_id,"status":"running"}
+        self.requests[request_id]=receipt
+        # A browser RPC is only an acknowledgement. Its lifetime does not own BLE.
+        task=asyncio.create_task(self._finish_request(receipt,data,s,temperature))
+        self.request_tasks.add(task)
+        task.add_done_callback(self.request_tasks.discard)
+        return self.send_status(request_id)
+
+    async def _finish_request(self,receipt,data,s,temperature):
+        try:
+            result=await self.send(receipt["device_id"],data,s,temperature)
+            receipt.update(status="sent",history_id=result.get("id"))
+            if result.get("warning"): receipt["warning"]=result["warning"]
+        except asyncio.CancelledError:
+            receipt.update(status="interrupted",error="Upload interrupted; physical state unknown")
+            raise
+        except Exception as err:
+            receipt.update(status="failed",error=str(err)[:400] if isinstance(err,(ValueError,RuntimeError)) else type(err).__name__)
+
+    def sent_preview(self,request_id):
+        receipt=self.send_status(request_id)
+        if receipt["status"]!="sent" or not receipt.get("history_id"):
+            raise ValueError("No saved preview for this upload")
+        return {"preview":self.get_history(receipt["history_id"]).get("preview")}
+
     async def send(self,device_id,data,s,temperature=None):
         if self.closed: raise RuntimeError("Studio is unloading")
         e=self.entry(device_id); runtime=e.runtime_data
@@ -225,16 +278,28 @@ class Studio:
             rec["status"]="interrupted"; rec["error"]="Upload cancelled; physical state unknown"
             await self.record(rec); raise
         except Exception as err:
-            # Never persist raw credential-bearing exceptions.
-            rec["error"]=type(err).__name__
-            if isinstance(err,(ValueError,RuntimeError)): rec["error"]+=": "+str(err)[:300]
+            if rec["status"]=="sent":
+                # The upload returned; a disconnect/cleanup failure cannot undo it.
+                _LOGGER.warning("Image sent but BLE cleanup failed: %s",type(err).__name__)
+                rec["warning"]="Display upload completed, but Bluetooth cleanup failed"
+            else:
+                # Never persist raw credential-bearing exceptions.
+                rec["error"]=type(err).__name__
+                if isinstance(err,(ValueError,RuntimeError)): rec["error"]+=": "+str(err)[:300]
+                try:
+                    await self.record(rec)
+                except Exception as storage_err:
+                    _LOGGER.error("Could not save failed experiment: %s",type(storage_err).__name__)
+                raise RuntimeError(rec["error"]) from None
+        try:
             await self.record(rec)
-            raise RuntimeError(rec["error"]) from None
-        await self.record(rec)
+        except Exception as err:
+            _LOGGER.error("Image sent but experiment storage failed: %s",type(err).__name__)
+            rec["warning"]=(rec.get("warning","")+"; saving experiment history failed").lstrip("; ")
         return {k:v for k,v in rec.items() if k!="source"}
 
     async def close(self):
         self.closed=True
-        tasks=list(self.tasks)
+        tasks=list(self.tasks | self.request_tasks)
         for task in tasks: task.cancel()
         if tasks: await asyncio.gather(*tasks,return_exceptions=True)

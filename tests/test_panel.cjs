@@ -4,7 +4,7 @@ const fs=require('node:fs');const vm=require('node:vm');
 function panel(){
   let C;const shadow={innerHTML:'',getElementById(){return null},querySelectorAll(){return []}};
   vm.runInNewContext(fs.readFileSync('custom_components/epaper_studio/frontend/panel.js','utf8'),{
-    HTMLElement:class{attachShadow(){this.shadowRoot=shadow}},customElements:{get(){},define(_,cls){C=cls}},setInterval,clearInterval
+    HTMLElement:class{attachShadow(){this.shadowRoot=shadow}},customElements:{get(){},define(_,cls){C=cls}},setInterval,clearInterval,setTimeout,clearTimeout,crypto:require("node:crypto").webcrypto
   });return new C();
 }
 const state=(devices=[])=>({devices,presets:{baseline:{}},palettes:{},history:[],discovery:[],version:'0.1.2',library:'8.3.1',jobs:{}});
@@ -28,4 +28,24 @@ test('explicit simulation choice survives refresh; stale device invalidates prev
   const p=panel();p.rpc=async()=>state([d]);await p.refresh();p.device='';p.offlineChosen=true;await p.refresh();assert.equal(p.device,'');
   p.device='d1';p.offlineChosen=false;p.preview='old';p.rpc=async()=>state();await p.refresh();assert.equal(p.device,'');assert.equal(p.preview,'');
   p.settings.mode='colour24';p.render();assert.match(p.shadowRoot.innerHTML,/Colour24 requires a real device/);assert.match(p.shadowRoot.innerHTML,/id="preview" disabled/);
+});
+test('structured transport error is readable',async()=>{
+  const p=panel();await p.run(async()=>{throw {code:'disconnected',message:{reason:'lost'}}});
+  assert.match(p.status,/disconnected/);assert.doesNotMatch(p.status,/\[object Object\]/);
+  await p.run(async()=>{throw {error:{message:'Socket closed'}}});assert.match(p.status,/Socket closed/);
+});
+test('confirmed upload remains successful if preview and refresh fail',async()=>{
+  const p=panel();p.pendingSend='abc';p.rpc=async()=>{throw {code:'disconnected'}};
+  const message=await p.checkSend('abc',{status:'sent',warning:'history failed'});
+  assert.match(message,/Image sent successfully/);assert.match(message,/history failed/);assert.match(message,/Preview unavailable/);assert.equal(p.pendingSend,null);
+});
+test('lost start acknowledgement is reconciled without resending',async()=>{
+  const p=panel();const calls=[];p.rpc=async(op,args)=>{calls.push([op,args]);if(op==='send_start')throw {code:'disconnected'};if(op==='send_status')return {status:'sent'};if(op==='sent_preview')return {preview:'png'};return state([d]);};
+  const message=await p.submitSend({device_id:'d1',image:'photo'});
+  assert.match(message,/Image sent successfully/);assert.equal(calls.filter(([op])=>op==='send_start').length,1);assert.equal(calls[0][1].request_id,calls[1][1].request_id);assert.equal(p.pendingSend,null);
+});
+test('unknown receipt remains unknown, no resend, can check again',async()=>{
+  const p=panel();p.pendingSend='abc';const message=await p.checkSend('abc',{status:'unknown'},0);
+  assert.match(message,/outcome unknown/);assert.equal(p.pendingSend,'abc');p.render();assert.match(p.shadowRoot.innerHTML,/Check last upload/);
+  await assert.rejects(p.submitSend({}),/Check last upload/);
 });

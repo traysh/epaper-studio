@@ -158,3 +158,78 @@ def test_preview_real_device_does_not_fall_back(adapter,monkeypatch):
         assert (await studio.preview('d0',b'image',Settings()))['profile']=='native_cached'
         with pytest.raises(ValueError,match='Unknown Home Assistant device'): await studio.preview('stale',b'image',Settings())
     asyncio.run(run())
+
+
+def test_send_receipt_survives_lost_rpc_and_duplicate(adapter,monkeypatch):
+    async def run():
+        studio=adapter.Studio(Hass());runtime=types.SimpleNamespace(upload_task=None)
+        studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime)
+        studio.palette=lambda *a:None
+        started=asyncio.Event();finish=asyncio.Event();calls=[]
+        async def fake(*args):
+            calls.append(args);started.set();await finish.wait()
+            await studio.record({'id':'history1','preview':'png','source':'private'})
+            return {'id':'history1','status':'sent','preview':'png','source':'private'}
+        monkeypatch.setattr(studio,'_send',fake)
+        rid='1'*32
+        first=studio.start_send(rid,'d',b'data',Settings())
+        assert first['status']=='running' and 'source' not in first
+        await started.wait()
+        assert studio.send_status(rid)['status']=='running'
+        assert studio.start_send(rid,'d',b'data',Settings())['status']=='running'
+        with pytest.raises(RuntimeError,match='busy'):
+            studio.start_send('2'*32,'d',b'data',Settings())
+        finish.set();await asyncio.gather(*list(studio.request_tasks))
+        r=studio.send_status(rid)
+        assert r['status']=='sent' and r['history_id']=='history1' and len(calls)==1
+        assert 'source' not in r and 'preview' not in r
+        assert studio.sent_preview(rid)=={'preview':'png'}
+        assert studio.start_send(rid,'d',b'data',Settings())['status']=='sent'
+        assert studio.send_status('3'*32)['status']=='unknown'
+        assert not studio.jobs and runtime.upload_task is None
+    asyncio.run(run())
+
+
+def test_receipt_distinguishes_failure_and_shutdown(adapter,monkeypatch):
+    async def run():
+        studio=adapter.Studio(Hass());runtime=types.SimpleNamespace(upload_task=None)
+        studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime)
+        studio.palette=lambda *a:None
+        async def fail(*args):raise RuntimeError('Radio unavailable')
+        monkeypatch.setattr(studio,'_send',fail)
+        rid='a'*32;studio.start_send(rid,'d',b'data',Settings())
+        await asyncio.gather(*list(studio.request_tasks))
+        assert studio.send_status(rid)['status']=='failed'
+        assert 'Radio unavailable' in studio.send_status(rid)['error']
+        with pytest.raises(ValueError):studio.sent_preview(rid)
+        started=asyncio.Event()
+        async def block(*args):started.set();await asyncio.Future()
+        monkeypatch.setattr(studio,'_send',block)
+        rid='b'*32;studio.start_send(rid,'d',b'data',Settings());await started.wait()
+        await studio.close()
+        assert studio.send_status(rid)['status']=='interrupted'
+        assert runtime.upload_task is None and not studio.jobs
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('cleanup_error,storage_error',[(True,False),(False,True),(True,True)])
+def test_confirmed_upload_survives_cleanup_or_history_failure(adapter,monkeypatch,cleanup_error,storage_error):
+    async def run():
+        studio=adapter.Studio(Hass());runtime=types.SimpleNamespace(upload_task=None)
+        cfg=types.SimpleNamespace(displays=[object()]);calls=[]
+        async def send(frame,progress_callback):calls.append(frame)
+        class Connection:
+            async def __aenter__(self):return types.SimpleNamespace(config=types.SimpleNamespace(cached=cfg),legacy=types.SimpleNamespace(upload_prepared_image=send))
+            async def __aexit__(self,*a):
+                if cleanup_error:raise RuntimeError('disconnect failed')
+        od=types.ModuleType('opendisplay');od.connect=lambda **kw:Connection();monkeypatch.setitem(sys.modules,'opendisplay',od)
+        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'abc'},'frame'))
+        studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime,unique_id='address',data={})
+        if storage_error:
+            async def fail(*args):raise OSError('disk unavailable')
+            monkeypatch.setattr(studio.store,'async_save',fail)
+        rid='c'*32;studio.start_send(rid,'d',b'data',Settings());await asyncio.gather(*list(studio.request_tasks))
+        r=studio.send_status(rid);assert r['status']=='sent' and calls==['frame']
+        if cleanup_error:assert 'cleanup failed' in r['warning']
+        if storage_error:assert 'history failed' in r['warning']
+    asyncio.run(run())

@@ -1,6 +1,6 @@
 # ePaper Studio
 
-A local, admin-only photo lab for Home Assistant's native OpenDisplay integration. Designed around the Seeed EN04 + 7.3-inch Spectra 6 (800×480) running OpenDisplay 3.x. Other devices are not hardware-tested. Version 0.1.2 is a **developer preview**.
+A local, admin-only photo lab for Home Assistant's native OpenDisplay integration. Designed around the Seeed EN04 + 7.3-inch Spectra 6 (800×480) running OpenDisplay 3.x. Other devices are not hardware-tested. Version 0.1.3 is a **developer preview**.
 
 ## Install
 
@@ -66,3 +66,7 @@ See [specification and regression checklist](docs/SPEC.md), [physical acceptance
 - File selection survives the UI rebuild; the retained filename is shown even if the native file chooser resets. Existing settings, BLE ownership, storage and baseline are unchanged.
 - If a real device is missing, expand **OpenDisplay discovery diagnostics** at the top and report the entry state/reason (or the discovery RPC error). Also check Home Assistant logs. No new firmware or re-pairing is required.
 - The exact cause of the reported missing-device selection on the user's HA is not yet confirmed. Offline preview does not fix a failed server RPC, and is restricted to the six-colour profile. The 8.3.1 multipass encoder rejects schemes other than BWRY16; Spectra 6 Colour24 requires a compatible newer encoder before it can be considered supported. No fallback to six colours on an explicit multipass request.
+
+### v0.1.3 upload confirmation
+
+Photo sends from the sidebar use a short acknowledgement and a separate, bounded server-side receipt. A lost WebSocket response is not a failed BLE write. The browser polls by request ID and never automatically retransmits. If confirmation is unavailable, inspect the display or choose **Check last upload**; dismiss an unknown upload only after checking. Receipts are kept in memory (last 32, no active eviction), not across HA restart/reload, while experiment history remains persistent. Preview/history retrieval errors are separate from acknowledged upload success. Calibration swatches and the automation service retain their previous synchronous contracts. This release does not add the missing Spectra 6 colour24 encoder.
