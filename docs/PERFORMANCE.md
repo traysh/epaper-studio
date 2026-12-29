@@ -1,0 +1,25 @@
+# v0.1.9 memory and quality checks
+
+## Reproduction
+
+```sh
+old=$(mktemp -d)
+git archive v0.1.8 | tar -x -C "$old"
+python tools/benchmark_memory.py --against "$old"
+rm -rf "$old"
+```
+
+Synthetic RGB input, Pillow 12.3.0, Linux isolated workers. VmHWM read after exec, avoiding the image-generator parent's inherited RSS high-water mark. No Home Assistant, real dithering wheel, Bluetooth, DBS or physical panel. Values are process peak RSS MiB (not additional RSS over HA). These are decoder+thumbnail measurements, not end-to-end HA RAM consumption.
+
+| Input | v0.1.8 peak | v0.1.9 peak | v0.1.9 decoded | v0.1.9 additional over initial |
+|---|---:|---:|---|---:|
+| PNG 5000×5000 | 381.0 | 258.3 | 2400×2400 | 164.0 |
+| JPEG 5000×5000 | 381.4 | 164.0 | 2400×2400 | 69.4 |
+| JPEG 4032×3024 | 234.5 | 118.3 | 2016×1512 | 23.9 |
+| JPEG 1200×900, 100 repeats | 107.4 | 111.5 | 1200×900 | 17.2 |
+
+Last case: first new peak 110.9, last peak 111.5 (0.6 MiB high-water increase, not a leak measurement). Small JPEG thumbnail uses alpha compositing/encoding and may have a few MiB more transient overhead than the previous PNG path. Actual repeat resident-memory measurement and physical photo comparison are pending. Full 25 MP PNG/WebP decode and 1:1 crop can exceed the 50 MiB additional target. No guarantee of 10 MiB idle or 50 MiB full pipeline RSS without measurement on HA. Disk assets are content-addressed and not resident in metadata; migration initially loads the old inline Store. Disk staging and rollback backup take additional space. Unit tests cover dedup, corruption, atomic commit/rollback, bounded history, cancellation and repeated access.
+
+## Quality
+
+The known-good native Floyd–Steinberg result remains the reference. Baseline controls preserved; early downsampling can alter large inputs. Small source pixels are tested unchanged. Compare scores are approximate ΔE76 on aligned 2 px blurred RGB previews (plus separate linear-luminance MAE); no claim of ΔE00 instrument accuracy, no automatic physical quality ranking. The pinned real-wheel test suite is mandatory in CI; the offline development sandbox lacks that wheel. Physical quality improvements and Colour24 chart/relative/custom paths require actual hardware acceptance. Do not replace native baseline based on simulation alone.

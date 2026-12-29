@@ -37,3 +37,10 @@ Review date: 2026-12-28. Library main is not guaranteed identical to Core's pinn
 ### v0.1.6 calibration range audit
 - https://raw.githubusercontent.com/OpenDisplay/py-opendisplay/v8.16.0/src/opendisplay/models/panel_drive.py — entries are `<Hhhh`, with pass codes extracted by shift/mask. No nine-bit total restriction, lightness clamp or duplicate-code rejection.
 - https://raw.githubusercontent.com/OpenDisplay/py-opendisplay/v8.16.0/src/opendisplay/encoding/multipass.py — media-relative D50 Lab can represent colours lighter than paper white, no normalization to the lightest entry; the per-pass codes use only the selected bits. Local parser now preserves the full fields. Older palette fallback still an approximation, not a port of newer colour science.
+
+
+## v0.1.9 contracts
+- Native HA sensor metadata: https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/components/opendisplay/sensor.py and HA entity registry device association; device temperature is not guaranteed to be panel temperature.
+- py-opendisplay 8.3.1 imaging and palette contracts: https://github.com/OpenDisplay/py-opendisplay/tree/v8.3.1/src/opendisplay ; native ink order from ideal_bwgbry palette; fitted reference uses same fitting/rotation as prepared frame.
+- epaper-dithering 7.0.1 Palette preview_rgb/from_srgb/from_absolute_lab, media-relative Lab in newer library: https://pypi.org/project/epaper-dithering/7.0.1/ ; optional Bradford adapter is local math, not a new firmware palette.
+- EPDOptimize 1.4.2 original package: https://github.com/paperlesspaper/epdoptimize ; unavailable to download in offline environment, external device-colour PNG path only. No package substitution or fabricated benchmark.

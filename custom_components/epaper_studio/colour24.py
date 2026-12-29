@@ -166,16 +166,41 @@ def pack_frames(indices,cal,scheme):
     return b''.join(frames)
 
 
-def prepare_spectra(im,config,kw):
+def signature(config):
+    import hashlib
+    mode,cal=resolve(config)
+    data=bytes((mode.instance_number,mode.mode_index,mode.color_scheme,mode.passes,cal.flags)) + b"".join(CAL_ENTRY.pack(*entry) for entry in cal.entries)
+    return hashlib.sha256(data).hexdigest()
+
+
+def chart_indices():
+    import numpy as np
+    # 6 columns x 4 rows, entry index = row*6+column. Use physical pixels.
+    return (np.arange(480)[:,None]*4//480*6 + np.arange(800)[None,:]*6//800).astype(np.uint8)
+
+
+def prepare_spectra(im,config,kw,raw_palette=None,lab_model="upstream",chart=False):
     import numpy as np
     from epaper_dithering import Palette, PaletteEntry, DitherOptions, dither_image
     from opendisplay.device.imaging import _capabilities_from_config, _fit_for_display
     mode,cal=resolve(config)
     entries=[PaletteEntry(appearance=(l/100,a/100,b/100)) for _,l,a,b in cal.entries]
+    model="unknown"
     # Newer dithering versions support the current relative-D50 contract.
     # Otherwise use the legacy library's own Lab handling; experimental preview.
     try:
-        if hasattr(Palette,'from_relative_lab'):
+        if raw_palette is not None:
+            from .pipeline import validate_palette24
+            if raw_palette.get("signature")!=signature(config):
+                raise ValueError("Calibration no longer matches the firmware palette and pass codes")
+            rgb=validate_palette24(raw_palette["rgb"])
+            model="custom-measured-rgb"
+            palette=Palette.from_srgb([(tuple(c),None,None) for c in rgb], measured=True)
+        elif lab_model=="relative-d65":
+            from .quality import d50_to_d65
+            model="relative-D50-to-D65"
+            palette=Palette([PaletteEntry(appearance=d50_to_d65((l/100,a/100,b/100))) for _,l,a,b in cal.entries],measured=bool(cal.flags&1))
+        elif hasattr(Palette,'from_relative_lab'):
             model='relative-D50'
             palette=Palette.from_relative_lab(entries,white_point='D50',measured=bool(cal.flags&1))
         else:
@@ -184,6 +209,15 @@ def prepare_spectra(im,config,kw):
     except (ValueError, TypeError) as err:
         lo,hi=min(e[1] for e in cal.entries)/100,max(e[1] for e in cal.entries)/100
         raise ValueError(f'Colour24 palette construction failed ({model}, mode {mode.mode_index}, flags 0x{cal.flags:02x}, L* {lo:.2f}..{hi:.2f}): {err}') from err
+    if chart:
+        from PIL import Image
+        caps=_capabilities_from_config(config)
+        if caps.rotation or int(kw['rotate'])!=0: raise ValueError("Colour24 calibration chart requires unrotated panel configuration")
+        indices=chart_indices()
+        processed=Image.fromarray(indices,mode='P')
+        colors=palette.preview_rgb()
+        processed.putpalette([v for c in colors for v in c]+[0]*(768-len(colors)*3))
+        return mode,pack_frames(indices,cal,mode.color_scheme),processed,model
     fitted=_fit_for_display(im,_capabilities_from_config(config),kw['rotate'],kw['fit'])
     opts={k:kw[k] for k in ('serpentine','exposure','saturation') if k in kw}
     processed=dither_image(fitted,palette,DitherOptions(mode=kw['dither_mode'],**opts))

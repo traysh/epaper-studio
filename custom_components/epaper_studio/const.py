@@ -1,6 +1,6 @@
 DOMAIN = "epaper_studio"
-VERSION = "0.1.8"
+VERSION = "0.1.9"
 MAX_IMAGE = 5 * 1024 * 1024
 MAX_PIXELS = 25_000_000
-HISTORY_LIMIT = 12
+HISTORY_LIMIT = 100
 PANEL_PATH = "/epaper_studio/panel.js"

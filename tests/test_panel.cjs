@@ -61,3 +61,14 @@ test('Colour24 readback controls only target real selected display',async()=>{
   assert.match(p.shadowRoot.innerHTML,/Colour24 diagnostic profile/);assert.match(p.shadowRoot.innerHTML,/Imported · mode 9 · firmware 3.4.0/);assert.match(p.shadowRoot.innerHTML,/Remove imported profile/);
   p.device='';p.offlineChosen=true;p.render();assert.doesNotMatch(p.shadowRoot.innerHTML,/id="colour24file"/);
 });
+test('native temperature visible without selecting external sensor',async()=>{
+  const p=panel();p.rpc=async()=>({...state([d]),temperatures:{d1:{device_temperature:27,device_temperature_entity:'sensor.odc44e73_temperatura',ambient_temperature:23.7,ambient_temperature_entity:'sensor.room'}}});await p.refresh();p.render();
+  assert.match(p.shadowRoot.innerHTML,/27/);assert.match(p.shadowRoot.innerHTML,/Device temperature/);
+});
+test('prepared PNG resets destructive processing and invalidates preview',()=>{
+  const p=panel();p.settings.exposure=1.5;p.settings.rotation=90;p.settings.dbs=true;p.previewFrame='old';p.change('engine','native-png');
+  assert.equal(p.settings.dither,'none');assert.equal(p.settings.rotation,0);assert.equal(p.settings.exposure,1);assert.equal(p.settings.dbs,false);assert.equal(p.previewFrame,null);
+});
+test('send carries preview hash; processing changes invalidate it',async()=>{
+  const p=panel();p.rpc=async()=>state([d]);await p.refresh();p.source='photo';p.previewFrame='a'.repeat(64);assert.equal(p.args(true).expected_frame,p.previewFrame);p.change('exposure',1.2);assert.equal(p.args(true).expected_frame,undefined);
+});

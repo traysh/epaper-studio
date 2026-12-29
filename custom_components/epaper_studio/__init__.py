@@ -1,6 +1,7 @@
 """Local photo laboratory complementing native OpenDisplay."""
 from __future__ import annotations
 from pathlib import Path
+import asyncio
 import logging
 import probatio as vol
 from homeassistant.components import frontend, panel_custom, websocket_api
@@ -24,26 +25,39 @@ async def rpc(hass,connection,msg):
     if not isinstance(studio,Studio):
         connection.send_error(msg["id"],"not_loaded","Add ePaper Studio in Settings first"); return
     a=msg["args"]; op=msg["op"]
+    if op=="send_start" and isinstance(a.get("request_id"),str) and a["request_id"] in studio.requests:
+        connection.send_result(msg["id"],studio.send_status(a["request_id"])); return
+    bulk=op in ("preview","compare","send_start","send","history","reuse","sent_preview","feedback","swatches")
+    if studio.closed or (bulk and (studio.bulk_busy or (op != "sent_preview" and (studio.jobs or studio.request_tasks)))):
+        connection.send_error(msg["id"],"studio_busy","Another image operation is active; retry after it finishes"); return
+    if bulk: studio.bulk_busy=True
+    task=asyncio.current_task()
+    studio.operation_tasks.add(task)
     try:
         result=None
         if op=="state": result=studio.public_state()
-        elif op=="preview": result=await studio.preview(a.get("device_id"),decode64(a["image"]),Settings.parse(a.get("settings")))
-        elif op=="send_start": result=studio.start_send(a["request_id"],a["device_id"],decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"))
+        elif op=="preview": result=await studio.preview(a.get("device_id"),decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"))
+        elif op=="compare": result=await studio.compare(a.get("device_id"),decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"))
+        elif op=="send_start": result=studio.start_send(a["request_id"],a["device_id"],decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"),a.get("expected_frame"))
         elif op=="send_status": result=studio.send_status(a["request_id"])
-        elif op=="sent_preview": result=studio.sent_preview(a["request_id"])
-        elif op=="send": result=await studio.send(a["device_id"],decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"))
+        elif op=="sent_preview": result=await studio.sent_preview(a["request_id"])
+        elif op=="send": result=await studio.send(a["device_id"],decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"),expected_frame=a.get("expected_frame"))
         elif op=="set_colour24_profile": await studio.set_colour24_profile(a["device_id"],a.get("readback"))
         elif op=="set_temperature_source": await studio.set_temperature_source(a["device_id"],a.get("entity_id"))
         elif op=="save_preset": await studio.save_preset(a["name"],a["settings"])
-        elif op=="save_palette": await studio.save_palette(a["device_id"],a["name"],a["rgb"],a.get("temperature"))
-        elif op=="history": result=studio.get_history(a["id"])
+        elif op=="save_palette": await studio.save_palette(a["device_id"],a["name"],a["rgb"],a.get("temperature"),a.get("mode","full"),a.get("chart_id"))
+        elif op=="history": result=await studio.history_detail(a["id"])
+        elif op=="reuse": result=await studio.reuse(a["id"])
         elif op=="feedback": await studio.feedback(a["id"],a["notes"],a.get("photo"))
         elif op=="delete": await studio.delete(a["kind"],a["id"])
         elif op=="swatches":
             e=studio.entry(a["device_id"]); d=e.runtime_data.device_config.displays[0]
-            if getattr(d,"color_scheme",None) not in (4,8): raise ValueError("Calibration chart is for Spectra 6")
-            data=await hass.async_add_executor_job(swatches,d.pixel_width,d.pixel_height)
-            result=await studio.send(a["device_id"],data,Settings(dither="none",measured=False,fit="stretch"),a.get("temperature"))
+            mode=a.get("mode","full")
+            if mode not in ("full","colour24"): raise ValueError("Unknown calibration mode")
+            if mode=="full" and getattr(d,"color_scheme",None) not in (4,8): raise ValueError("Calibration chart is for Spectra 6")
+            data=await studio.io(swatches,d.pixel_width,d.pixel_height)
+            settings=Settings(mode="colour24",dither="none",engine="colour24-chart") if mode=="colour24" else Settings(dither="none",measured=False,fit="stretch")
+            result=await studio.send(a["device_id"],data,settings,a.get("temperature"),chart=True)
         else: raise ValueError("Unknown operation")
         connection.send_result(msg["id"],result)
     except (ValueError,RuntimeError,KeyError,TypeError) as err:
@@ -52,6 +66,9 @@ async def rpc(hass,connection,msg):
     except Exception as err:
         _LOGGER.warning("Studio operation %s failed: %s",op,type(err).__name__)
         connection.send_error(msg["id"],"studio_error",type(err).__name__)
+    finally:
+        if bulk: studio.bulk_busy=False
+        studio.operation_tasks.discard(task)
 
 async def async_setup(hass,config):
     websocket_api.async_register_command(hass,rpc)
@@ -82,6 +99,10 @@ async def async_setup_entry(hass,entry):
         if call.context.user_id:
             user=await hass.auth.async_get_user(call.context.user_id)
             if user is None or not user.is_admin: raise Unauthorized()
+        if studio.bulk_busy or studio.jobs or studio.request_tasks or studio.processing.locked():
+            raise HomeAssistantError("Another image operation is active")
+        studio.bulk_busy=True
+        task=asyncio.current_task(); studio.operation_tasks.add(task)
         try:
             presets=PRESETS|studio.data["presets"]
             if call.data["preset"] not in presets: raise ValueError("Unknown preset")
@@ -90,6 +111,9 @@ async def async_setup_entry(hass,entry):
             await studio.send(call.data["device_id"],data,settings,call.data.get("temperature"),call.data.get("temperature_entity"))
         except Exception as err:
             raise HomeAssistantError(str(err)[:400]) from None
+        finally:
+            studio.bulk_busy=False
+            studio.operation_tasks.discard(task)
     try:
         await panel_custom.async_register_panel(hass,webcomponent_name="epaper-studio-panel",frontend_url_path=DOMAIN,sidebar_title="ePaper Studio",sidebar_icon="mdi:image-multiple",module_url=PANEL_PATH+"?v="+VERSION,require_admin=True)
         hass.services.async_register(DOMAIN,"upload_image",upload,schema=SERVICE_SCHEMA)

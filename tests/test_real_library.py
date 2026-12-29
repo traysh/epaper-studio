@@ -76,3 +76,38 @@ def test_real_831_captured_panel35_profile():
     result,prepared=prepare(swatches(80,48),cfg,Settings(mode='colour24',dither='floyd-steinberg'))
     assert result['colour24_mode_index']==9 and len(prepared.frames)==576000
     assert Image.open(io.BytesIO(base64.b64decode(result['preview']))).size==(800,480)
+
+
+def test_real_831_native_png_wire_matches_ideal_palette_indices():
+    od=pytest.importorskip('opendisplay') if os.environ.get('REQUIRE_OPENDISPLAY')!='1' else __import__('opendisplay')
+    from studio_under_test.pipeline import offline_spectra_config
+    cfg=offline_spectra_config();data=swatches(800,480)
+    expected=od.prepare_image(Image.open(io.BytesIO(data)),config=cfg,dither_mode=od.DitherMode('none'),use_measured_palettes=False)
+    result,actual=prepare(data,cfg,Settings(engine='native-png',dither='none'))
+    assert actual[0]==expected[0]
+    assert len(result['frame_sha256'])==64
+
+
+def test_real_831_colour24_chart_relative_and_custom_palette():
+    od=pytest.importorskip('opendisplay') if os.environ.get('REQUIRE_OPENDISPLAY')!='1' else __import__('opendisplay')
+    from test_colour24 import captured_readback,incomplete_panel35
+    from studio_under_test.colour24 import validate_readback,imported_config,resolve,pack_frames,chart_indices,signature
+    raw=captured_readback();live=incomplete_panel35();live.displays[0].rotation_enum=od.Rotation.ROTATE_0
+    cfg=imported_config(validate_readback(raw,live),live,raw['firmware']);mode,cal=resolve(cfg)
+    data=swatches(80,48)
+    _,chart=prepare(data,cfg,Settings(mode='colour24',dither='none',engine='colour24-chart'))
+    assert chart.frames==pack_frames(chart_indices(),cal,mode.color_scheme)
+    rel,frames=prepare(data,cfg,Settings(mode='colour24',lab_model='relative-d65'))
+    assert len(frames.frames)==576000 and rel['colour24_palette_model']=='relative-D50-to-D65'
+    rgb=[[i*9,i*5,i*3] for i in range(24)]
+    r,f=prepare(data,cfg,Settings(mode='colour24',palette24='custom'),{'signature':signature(cfg),'rgb':rgb})
+    assert r['colour24_palette_model']=='custom-measured-rgb' and len(f.frames)==576000
+
+
+def test_real_831_comparison_metrics_with_indexed_preview():
+    if os.environ.get('REQUIRE_OPENDISPLAY')=='1': __import__('opendisplay')
+    else: pytest.importorskip('opendisplay')
+    from studio_under_test.pipeline import offline_spectra_config
+    result,frame=prepare(swatches(80,48),offline_spectra_config(),Settings(),score=True)
+    assert result['metrics']['mean_delta_e76_blur2']>=0
+    assert len(frame[0])==192000

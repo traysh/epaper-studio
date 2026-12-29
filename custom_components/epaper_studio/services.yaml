@@ -25,7 +25,7 @@ upload_image:
       selector:
         object:
     temperature:
-      name: Room temperature (optional)
+      name: Ambient temperature (optional)
       selector:
         number:
           min: 0
@@ -34,7 +34,7 @@ upload_image:
           unit_of_measurement: '°C'
     temperature_entity:
       name: Room temperature sensor (optional override)
-      description: Read this sensor at upload time instead of the saved device source. Do not combine with a manual temperature.
+      description: Read an explicit ambient sensor at upload time; device temperature is recorded separately. Do not combine with a manual temperature.
       selector:
         entity:
           filter:

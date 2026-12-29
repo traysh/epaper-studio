@@ -8,11 +8,14 @@ from studio_under_test.pipeline import Settings, swatches
 
 @pytest.fixture
 def adapter(monkeypatch):
-    modules={name:types.ModuleType(name) for name in ('homeassistant','homeassistant.components','homeassistant.components.bluetooth','homeassistant.config_entries','homeassistant.helpers','homeassistant.helpers.device_registry','homeassistant.helpers.storage')}
+    modules={name:types.ModuleType(name) for name in ('homeassistant','homeassistant.components','homeassistant.components.bluetooth','homeassistant.config_entries','homeassistant.helpers','homeassistant.helpers.device_registry','homeassistant.helpers.entity_registry','homeassistant.helpers.storage')}
     for name,m in modules.items(): monkeypatch.setitem(sys.modules,name,m)
     modules['homeassistant.components.bluetooth'].async_ble_device_from_address=lambda *a,**kw: object()
     modules['homeassistant.config_entries'].ConfigEntryState=Enum('ConfigEntryState',{'LOADED':1})
     modules['homeassistant.helpers'].device_registry=modules['homeassistant.helpers.device_registry']
+    er=modules['homeassistant.helpers.entity_registry']; modules['homeassistant.helpers'].entity_registry=er
+    er.async_get=lambda hass: hass
+    er.async_entries_for_device=lambda *a,**kw: []
     class Store:
         def __init__(self,*a,**kw): self.data=None
         async def async_save(self,data): self.data=data
@@ -24,6 +27,12 @@ def adapter(monkeypatch):
     return mod
 
 class Hass:
+    def __init__(self):
+        import tempfile
+        from pathlib import Path
+        self.tmp=tempfile.TemporaryDirectory()
+        self.config=types.SimpleNamespace(path=lambda *parts: str(Path(self.tmp.name).joinpath(*parts)))
+        self.states={}
     async def async_add_executor_job(self,fn,*a): return fn(*a)
 
 
@@ -72,7 +81,7 @@ def test_prepared_frames_transmitted(adapter,monkeypatch,mode):
                 return types.SimpleNamespace(config=types.SimpleNamespace(cached=cfg),profile=types.SimpleNamespace(drive_mode_names=['full']),legacy=types.SimpleNamespace(upload_prepared_image=send),display=types.SimpleNamespace(show_prepared=send))
             async def __aexit__(self,*a): pass
         od=types.ModuleType('opendisplay'); od.connect=lambda **kw:Connection(); monkeypatch.setitem(sys.modules,'opendisplay',od)
-        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'abc','sha256':'hash'},payload))
+        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'YWJj','sha256':'hash'},payload))
         studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime,unique_id='address',data={})
         studio.palette=lambda *a:None
         result=await studio.send('d',swatches(30,20),Settings(mode=mode),22)
@@ -133,13 +142,13 @@ def test_preview_without_device_is_read_only(adapter,monkeypatch):
         cfg=object(); calls=[]
         monkeypatch.setattr(adapter,'offline_spectra_config',lambda:cfg)
         def prep(data,config,settings,palette):
-            calls.append((config,settings,palette)); return {'preview':'png','original':'original'},object()
+            calls.append((config,settings,palette)); return {'preview':'cG5n','original':'original'},object()
         monkeypatch.setattr(adapter,'prepare',prep)
         def no_ble(*a,**kw): raise AssertionError('Preview attempted BLE')
         monkeypatch.setattr(adapter,'async_ble_device_from_address',no_ble)
         for device_id in (None,''):
             r=await studio.preview(device_id,b'image',Settings())
-            assert r['profile']=='offline_spectra6_800x480' and r['preview']=='png'
+            assert r['profile']=='offline_spectra6_800x480' and r['preview']=='cG5n'
         assert calls==[(cfg,Settings(),None)]*2
         for settings in (Settings(mode='colour24'),Settings(palette='custom')):
             with pytest.raises(ValueError,match='Offline Spectra 6'): await studio.preview(None,b'image',settings)
@@ -168,8 +177,8 @@ def test_send_receipt_survives_lost_rpc_and_duplicate(adapter,monkeypatch):
         started=asyncio.Event();finish=asyncio.Event();calls=[]
         async def fake(*args):
             calls.append(args);started.set();await finish.wait()
-            await studio.record({'id':'history1','preview':'png','source':'private'})
-            return {'id':'history1','status':'sent','preview':'png','source':'private'}
+            await studio.record({'id':'history1','preview':'cG5n','source':'cHJpdmF0ZQ=='})
+            return {'id':'history1','status':'sent','preview':'cG5n','source':'cHJpdmF0ZQ=='}
         monkeypatch.setattr(studio,'_send',fake)
         rid='1'*32
         first=studio.start_send(rid,'d',b'data',Settings())
@@ -183,7 +192,7 @@ def test_send_receipt_survives_lost_rpc_and_duplicate(adapter,monkeypatch):
         r=studio.send_status(rid)
         assert r['status']=='sent' and r['history_id']=='history1' and len(calls)==1
         assert 'source' not in r and 'preview' not in r
-        assert studio.sent_preview(rid)=={'preview':'png'}
+        assert await studio.sent_preview(rid)=={'preview':'cG5n'}
         assert studio.start_send(rid,'d',b'data',Settings())['status']=='sent'
         assert studio.send_status('3'*32)['status']=='unknown'
         assert not studio.jobs and runtime.upload_task is None
@@ -201,7 +210,7 @@ def test_receipt_distinguishes_failure_and_shutdown(adapter,monkeypatch):
         await asyncio.gather(*list(studio.request_tasks))
         assert studio.send_status(rid)['status']=='failed'
         assert 'Radio unavailable' in studio.send_status(rid)['error']
-        with pytest.raises(ValueError):studio.sent_preview(rid)
+        with pytest.raises(ValueError):await studio.sent_preview(rid)
         started=asyncio.Event()
         async def block(*args):started.set();await asyncio.Future()
         monkeypatch.setattr(studio,'_send',block)
@@ -223,7 +232,7 @@ def test_confirmed_upload_survives_cleanup_or_history_failure(adapter,monkeypatc
             async def __aexit__(self,*a):
                 if cleanup_error:raise RuntimeError('disconnect failed')
         od=types.ModuleType('opendisplay');od.connect=lambda **kw:Connection();monkeypatch.setitem(sys.modules,'opendisplay',od)
-        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'abc'},'frame'))
+        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'YWJj'},'frame'))
         studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime,unique_id='address',data={})
         if storage_error:
             async def fail(*args):raise OSError('disk unavailable')
@@ -261,13 +270,18 @@ def test_temperature_source_persistence_and_live_read(adapter,monkeypatch):
 
 
 @pytest.mark.parametrize('bad',[temp_state('unavailable'),temp_state('unknown'),temp_state('nan'),temp_state('inf'),temp_state(51),temp_state(21,'W'),temp_state(21,device_class='humidity')])
-def test_invalid_temperature_prevents_send(adapter,monkeypatch,bad):
+def test_unavailable_temperature_does_not_prevent_send(adapter,monkeypatch,bad):
     async def run():
         studio,entries,_=discovery_fixture(adapter,monkeypatch,[types.SimpleNamespace(displays=[object()])]);studio.hass.states={'sensor.temp':bad}
         studio.data['temperature_sources']['d0']='sensor.temp'
-        async def fail(*a):raise AssertionError('Physical send attempted with invalid temperature')
-        monkeypatch.setattr(studio,'_send',fail)
-        with pytest.raises(ValueError):await studio.send('d0',b'data',Settings())
+        async def proceed(*a):
+            assert a[5] is None
+            assert a[7]["ambient_temperature"] is None
+            return {"status":"sent"}
+        monkeypatch.setattr(studio,'_send',proceed)
+        assert (await studio.send('d0',b'data',Settings()))["status"]=="sent"
+        with pytest.raises(ValueError,match="calibration temperature"):
+            await studio.save_palette('d0','cal',[[0,0,0],[255,255,255],[255,255,0],[255,0,0],[0,0,255],[0,255,0]])
         assert entries[0].runtime_data.upload_task is None and not studio.jobs
         assert studio.resolve_temperature('d0',22)==(22.,None)
     asyncio.run(run())
@@ -283,7 +297,7 @@ def test_temperature_history_and_calibration(adapter,monkeypatch):
             async def __aenter__(self):return types.SimpleNamespace(config=types.SimpleNamespace(cached=cfg),legacy=types.SimpleNamespace(upload_prepared_image=send))
             async def __aexit__(self,*a):pass
         od=types.ModuleType('opendisplay');od.connect=lambda **kw:Connection();monkeypatch.setitem(sys.modules,'opendisplay',od)
-        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'abc'},'frame'))
+        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'YWJj'},'frame'))
         result=await studio.send('d0',b'data',Settings())
         assert result['temperature']==pytest.approx(22) and result['temperature_entity']=='sensor.temp'
         rgb=[[0,0,0],[255,255,255],[255,255,0],[255,0,0],[0,0,255],[0,255,0]]
@@ -336,7 +350,7 @@ def test_legacy_colour24_inferred_attempt_without_inline_frames(adapter,monkeypa
             assert actual is mode and stream is None
             sent.append(frames);return 22
         drive.drive_write=write;monkeypatch.setitem(sys.modules,'opendisplay.device.drive_write',drive)
-        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'abc','colour24_mode_source':mode.source},payload))
+        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'YWJj','colour24_mode_source':mode.source},payload))
         studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime,unique_id='address',data={})
         result=await studio.send('d',swatches(30,20),Settings(mode='colour24'),22)
         assert sent==[payload.frames] and result['status']=='sent' and result['colour24_mode_source']=='calibration-inferred'
@@ -363,8 +377,8 @@ def test_failed_colour24_preserves_live_and_cached_metadata(adapter,monkeypatch)
         def fail(*a):raise RuntimeError('legacy non-Spectra encoder')
         monkeypatch.setattr(adapter,'prepare',fail)
         with pytest.raises(RuntimeError,match='legacy non-Spectra'):await studio.send('d',swatches(30,20),Settings(mode='colour24'),22)
-        rec=studio.data['history'][0]
-        assert rec['status']=='failed' and rec['studio_version']=='0.1.8'
+        rec=await studio.history_detail(studio.data['history'][0]['id'])
+        assert rec['status']=='failed' and rec['studio_version']=='0.1.9'
         assert rec['colour24_live_config']['displays'][0]['color_scheme']==7
         assert rec['colour24_cached_config']['displays'][0]['color_scheme']==4
         assert rec['colour24_library_runtime']=='8.3.1'
@@ -427,7 +441,7 @@ def test_colour24_real_capture_send_preparation(adapter,monkeypatch,reread_valid
         drive.drive_write=write;monkeypatch.setitem(sys.modules,'opendisplay.device.drive_write',drive)
         def prep(data,config,s,p):
             mode,cal=resolve(config);assert (mode.mode_index,mode.passes)==(9,3)
-            called.append('prepare');return {'preview':'abc'},LegacyDriveFrames(mode,frames)
+            called.append('prepare');return {'preview':'YWJj'},LegacyDriveFrames(mode,frames)
         monkeypatch.setattr(adapter,'prepare',prep)
         if firmware_changed:
             with pytest.raises(RuntimeError,match='Firmware changed'):await studio.send('d0',swatches(30,20),Settings(mode='colour24'),23.6)
@@ -436,7 +450,7 @@ def test_colour24_real_capture_send_preparation(adapter,monkeypatch,reread_valid
             rec=await studio.send('d0',swatches(30,20),Settings(mode='colour24'),23.6)
             assert rec['colour24_config_source']==('native' if reread_valid else 'imported-readback')
             assert called==(['read','prepare','sent'] if reread_valid else ['read','firmware','prepare','sent'])
-        rec=studio.data['history'][0]
+        rec=await studio.history_detail(studio.data['history'][0]['id'])
         assert rec['colour24_reread_config']['displays'][0]['color_scheme']==(4 if reread_valid else 0)
         assert 'colour24_reread_config' not in studio.public_state()['history'][0]
         assert cfg.displays[0].color_scheme==0
@@ -451,4 +465,205 @@ def test_colour24_real_capture_send_preparation(adapter,monkeypatch,reread_valid
             assert called.count('sent')==sent_count
             failed=studio.data['history'][0]
             assert failed['status']=='failed' and failed['reported_panel_temperature']==23 and failed['actual_drive_mode']==0
+    asyncio.run(run())
+
+
+def native_temp_fixture(adapter,monkeypatch,studio):
+    registry=sys.modules['homeassistant.helpers.entity_registry']
+    entries=[types.SimpleNamespace(entity_id='sensor.odc44e73_temperatura',platform='opendisplay',config_entry_id='e0',original_device_class='temperature'),
+             types.SimpleNamespace(entity_id='sensor.fake',platform='template',config_entry_id='e0',original_device_class='temperature'),
+             types.SimpleNamespace(entity_id='sensor.other_display',platform='opendisplay',config_entry_id='e1',original_device_class='temperature')]
+    monkeypatch.setattr(registry,'async_entries_for_device',lambda *a,**kw:entries)
+    studio.hass.states={'sensor.odc44e73_temperatura':temp_state(27),'sensor.room':temp_state(23.7),'sensor.fake':temp_state(99)}
+    return entries
+
+
+def test_automatic_device_temperature_separate_from_room(adapter,monkeypatch):
+    async def run():
+        studio,_,_=discovery_fixture(adapter,monkeypatch,[types.SimpleNamespace(displays=[types.SimpleNamespace(pixel_width=800,pixel_height=480,color_scheme=4)])]); native_temp_fixture(adapter,monkeypatch,studio)
+        await studio.set_temperature_source('d0','sensor.room')
+        s=studio.temperature_snapshot('d0')
+        assert s=={'device_temperature':27.,'device_temperature_entity':'sensor.odc44e73_temperatura','ambient_temperature':23.7,'ambient_temperature_entity':'sensor.room'}
+        assert studio.resolve_temperature('d0')==(27.,'sensor.odc44e73_temperatura')
+        assert studio.public_state()['temperatures']['d0']==s
+        studio.hass.states['sensor.odc44e73_temperatura']=temp_state('unavailable')
+        assert studio.resolve_temperature('d0')==(23.7,'sensor.room')
+        assert studio.temperature_snapshot('d0')['device_temperature'] is None
+        await studio.set_temperature_source('d0','sensor.odc44e73_temperatura')
+        assert studio.temperature_snapshot('d0')['ambient_temperature_entity'] is None
+    asyncio.run(run())
+
+
+def test_temperature_is_not_guessed_when_ambiguous(adapter,monkeypatch):
+    studio,_,_=discovery_fixture(adapter,monkeypatch,[types.SimpleNamespace(displays=[object()])]); entries=native_temp_fixture(adapter,monkeypatch,studio)
+    entries.append(types.SimpleNamespace(entity_id='sensor.second',platform='opendisplay',config_entry_id='e0',original_device_class='temperature'))
+    assert studio.device_temperature_entity('d0') is None
+
+
+def test_migration_preserves_exact_assets_and_metadata(adapter):
+    async def run():
+        import base64,json
+        studio=adapter.Studio(Hass()); encoded=base64.b64encode(b'original photo bytes').decode()
+        original={'presets':{'a':{'dither':'burkes'}},'history':[{'id':'one','source':encoded,'preview':encoded,'colour24_live_config':{'displays':[{'panel':35}]}}]}
+        studio.store.data=original
+        await studio.load()
+        assert studio.data['presets']==original['presets']
+        assert isinstance(studio.data['history'][0]['source'],dict)
+        assert isinstance(studio.data['history'][0]['colour24_live_config'],dict)
+        detail=await studio.history_detail('one',('source','preview','colour24_live_config'))
+        assert detail['source']==encoded and detail['preview']==encoded
+        assert detail['colour24_live_config']==original['history'][0]['colour24_live_config']
+        assert len(list(studio.assets.path.iterdir()))==2
+        assert encoded not in json.dumps(studio.store.data)
+        restored=adapter.Studio(studio.hass);restored.store=studio.store;await restored.load()
+        assert await restored.history_detail('one',('source','preview','colour24_live_config'))==detail
+    asyncio.run(run())
+
+
+def test_migration_failure_keeps_old_store_and_retries(adapter,monkeypatch):
+    async def run():
+        studio=adapter.Studio(Hass());old={'history':[{'id':'old','source':'YQ==','preview':'Yg=='}]};studio.store.data=old
+        async def fail(*a):raise OSError('disk full')
+        original_save=studio.store.async_save;monkeypatch.setattr(studio.store,'async_save',fail)
+        with pytest.raises(OSError): await studio.load()
+        assert studio.store.data is old and studio.data['history'][0]['source']=='YQ=='
+        monkeypatch.setattr(studio.store,'async_save',original_save)
+        await studio.load(); assert (await studio.history_detail('old',('source',)))['source']=='YQ=='
+    asyncio.run(run())
+
+
+def test_failed_commit_and_delete_never_collect_live_asset(adapter,monkeypatch):
+    async def run():
+        studio=adapter.Studio(Hass());await studio.record({'id':'a','source':b'original'})
+        ref=studio.get_history('a')['source']; original_save=studio.store.async_save
+        async def fail(*a):raise OSError('metadata write failed')
+        monkeypatch.setattr(studio.store,'async_save',fail)
+        with pytest.raises(OSError):await studio.delete('history','a')
+        assert studio.assets.read(ref)==b'original' and studio.get_history('a')
+        with pytest.raises(OSError):await studio.record({'id':'b','source':b'new'})
+        assert [x['id'] for x in studio.data['history']]==['a']
+        monkeypatch.setattr(studio.store,'async_save',original_save)
+        await studio.delete('history','a');assert not list(studio.assets.path.iterdir())
+    asyncio.run(run())
+
+
+def test_asset_budget_and_deduplication(adapter,monkeypatch):
+    async def run():
+        studio=adapter.Studio(Hass());monkeypatch.setattr(adapter,'MAX_DISK',8)
+        await studio.record({'id':'a','source':b'abc','preview':'YWJj'})
+        await studio.record({'id':'b','source':b'abc','preview':'ZGVm'})
+        assert studio.assets.size(studio.data['history'])==6
+        await studio.record({'id':'c','source':b'123456'})
+        assert [x['id'] for x in studio.data['history']]==['c']
+        assert studio.assets.size(studio.data['history'])==6 and len(list(studio.assets.path.iterdir()))==1
+        with pytest.raises(ValueError,match='disk budget'):await studio.record({'id':'big','source':b'123456789'})
+        assert studio.get_history('c')
+        await studio.record({'id':'d','source':b'123456'})
+        assert len(list(studio.assets.path.iterdir()))==1
+    asyncio.run(run())
+
+
+def test_executor_cancel_does_not_release_processor(adapter):
+    async def run():
+        studio=adapter.Studio(Hass()); started=asyncio.Event(); release=asyncio.Event()
+        async def executor(*a):started.set();await release.wait();return 'result'
+        studio.hass.async_add_executor_job=executor
+        task=asyncio.create_task(studio.process(lambda:None));await started.wait();task.cancel()
+        await asyncio.sleep(0);assert studio.processing.locked() and not task.done()
+        with pytest.raises(RuntimeError,match='busy'):await studio.process(lambda:None)
+        task.cancel();await asyncio.sleep(0);assert studio.processing.locked()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):await task
+        assert not studio.processing.locked() and not studio.executor_tasks
+    asyncio.run(run())
+
+
+def test_cancelled_commit_finishes_before_collect(adapter,monkeypatch):
+    async def run():
+        studio=adapter.Studio(Hass());await studio.record({'id':'old','source':b'old'})
+        started=asyncio.Event(); release=asyncio.Event(); save=studio.store.async_save
+        async def delayed(data):started.set();await release.wait();await save(data)
+        monkeypatch.setattr(studio.store,'async_save',delayed)
+        task=asyncio.create_task(studio.delete('history','old'));await started.wait();task.cancel();await asyncio.sleep(0)
+        assert studio.get_history('old') and not task.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):await task
+        assert studio.store.data['history']==studio.data['history']==[] and not list(studio.assets.path.iterdir())
+    asyncio.run(run())
+
+
+def test_restore_deleted_palette_snapshot(adapter):
+    async def run():
+        studio=adapter.Studio(Hass());rgb=[[0,0,0],[255,255,255],[255,255,0],[255,0,0],[0,0,255],[0,255,0]]
+        saved={'device_id':'d0','mode':'full','rgb':rgb,'temperature':27.,'temperature_kind':'device','temperature_entity':'sensor.display'}
+        await studio.record({'id':'a','device_id':'d0','settings':{'palette':'@auto'},'source':b'abc','palette_snapshot':saved})
+        r=await studio.reuse('a');assert r['source']=='YWJj'
+        name=r['settings']['palette'];assert studio.data['palettes'][name]==saved
+        assert (await studio.reuse('a'))['settings']['palette']==name
+    asyncio.run(run())
+
+
+def test_auto_palette_bound_to_native_sensor(adapter,monkeypatch):
+    async def run():
+        studio,_,_=discovery_fixture(adapter,monkeypatch,[types.SimpleNamespace(displays=[types.SimpleNamespace(color_scheme=4)])]);native_temp_fixture(adapter,monkeypatch,studio)
+        rgb=[[0,0,0],[255,255,255],[255,255,0],[255,0,0],[0,0,255],[0,255,0]]
+        await studio.save_palette('d0','warm',rgb)
+        assert studio.data['palettes']['warm']['temperature_kind']=='device'
+        assert studio.palette_record(Settings(palette='@auto'),'d0')[0]=='warm'
+        studio.hass.states['sensor.odc44e73_temperatura']=temp_state(22)
+        with pytest.raises(ValueError,match='within 3'):studio.palette_record(Settings(palette='@auto'),'d0')
+    asyncio.run(run())
+
+
+def test_custom_colour24_requires_recorded_matching_chart(adapter,monkeypatch):
+    async def run():
+        studio,_,_=discovery_fixture(adapter,monkeypatch,[types.SimpleNamespace(displays=[object()])]);native_temp_fixture(adapter,monkeypatch,studio)
+        rgb=[[i*9,i*5,i*3] for i in range(24)]
+        with pytest.raises(ValueError,match='chart first'):await studio.save_palette('d0','no',rgb,mode='colour24')
+        await studio.record({'id':'chart','device_id':'d0','settings':{'mode':'colour24'},'status':'sent','calibration_chart':True,'temperature':23.7,'device_temperature':27.,'device_temperature_entity':'sensor.odc44e73_temperatura','colour24_calibration_signature':'sig'})
+        await studio.save_palette('d0','measured24',rgb,mode='colour24',chart_id='chart')
+        p=studio.palette(Settings(mode='colour24',palette24='measured24'),'d0')
+        assert p['signature']=='sig' and p['temperature']==27 and p['rgb']==rgb
+        with pytest.raises(ValueError,match='device and mode'):studio.palette(Settings(palette='measured24'),'d0')
+    asyncio.run(run())
+
+
+def test_preview_hash_refuses_different_live_frame(adapter,monkeypatch):
+    async def run():
+        studio=adapter.Studio(Hass());runtime=types.SimpleNamespace(upload_task=None)
+        cfg=types.SimpleNamespace(displays=[object()]); calls=[]
+        async def send(frame,progress_callback):calls.append(frame)
+        class Connection:
+            async def __aenter__(self):return types.SimpleNamespace(config=types.SimpleNamespace(cached=cfg),legacy=types.SimpleNamespace(upload_prepared_image=send))
+            async def __aexit__(self,*a):pass
+        od=types.ModuleType('opendisplay');od.connect=lambda **kw:Connection();monkeypatch.setitem(sys.modules,'opendisplay',od)
+        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'YWJj','frame_sha256':'b'*64},'frame'))
+        studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime,unique_id='address',data={})
+        with pytest.raises(RuntimeError,match='differs from the preview'):await studio.send('d',b'data',Settings(),expected_frame='a'*64)
+        assert not calls and studio.data['history'][0]['status']=='failed'
+        assert (await studio.send('d',b'data',Settings(),expected_frame='b'*64))['status']=='sent' and calls==['frame']
+    asyncio.run(run())
+
+
+def test_missing_store_never_collects_orphaned_history_on_startup(adapter):
+    async def run():
+        studio=adapter.Studio(Hass());ref=studio.assets.put(b'old source')
+        assert studio.store.data is None
+        await studio.load()
+        assert studio.assets.read(ref)==b'old source'
+    asyncio.run(run())
+
+
+def test_comparison_single_source_four_sequential_scores(adapter,monkeypatch):
+    async def run():
+        studio=adapter.Studio(Hass());cfg=object();data=b'one source';seen=[]
+        monkeypatch.setattr(adapter,'offline_spectra_config',lambda:cfg)
+        def prep(payload,c,s,p,score):
+            assert c is cfg and score is True and payload is data
+            seen.append(s.dither)
+            return {'preview':'abc','frame_sha256':'a'*64,'metrics':{'mean_delta_e76_blur2':2}},object()
+        monkeypatch.setattr(adapter,'prepare',prep)
+        results=await studio.compare(None,data,Settings())
+        assert seen==['floyd-steinberg','burkes','stucki','jarvis-judice-ninke']
+        assert [x['name'] for x in results]==seen and all(x['metrics']['mean_delta_e76_blur2']==2 for x in results)
     asyncio.run(run())
