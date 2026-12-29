@@ -56,3 +56,8 @@ test('temperature source is per display; sensor selection never sends a stale ma
   p.info.temperature_sources={};p.render();assert.equal(p.args(true).temperature,20);p.temp='';assert.equal(p.args(true).temperature,null);
   p.info.temperature_sources={d1:'sensor.removed'};p.render();assert.match(p.shadowRoot.innerHTML,/sensor.removed \(unavailable\)/);assert.equal(p.args(true).temperature,null);
 });
+test('Colour24 readback controls only target real selected display',async()=>{
+  const p=panel();p.rpc=async()=>({...state([d]),colour24_profiles:{d1:{mode_index:9,firmware:{major:3,minor:4,patch:0},temperature_min:25,temperature_max:30}}});await p.refresh();p.render();
+  assert.match(p.shadowRoot.innerHTML,/Colour24 diagnostic profile/);assert.match(p.shadowRoot.innerHTML,/Imported · mode 9 · firmware 3.4.0/);assert.match(p.shadowRoot.innerHTML,/Remove imported profile/);
+  p.device='';p.offlineChosen=true;p.render();assert.doesNotMatch(p.shadowRoot.innerHTML,/id="colour24file"/);
+});

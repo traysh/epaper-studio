@@ -14,7 +14,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
 from .const import DOMAIN, VERSION, HISTORY_LIMIT
 from .pipeline import Settings, PRESETS, prepare, load_image, validate_palette, decode64, offline_spectra_config
-from .colour24 import diagnostic_snapshot
+from .colour24 import diagnostic_snapshot, is_panel35, resolve as resolve_colour24, validate_readback, imported_config
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -23,7 +23,7 @@ class Studio:
     def __init__(self,hass):
         self.hass=hass
         self.store=Store(hass,1,DOMAIN,private=True)
-        self.data={"presets":{},"palettes":{},"history":[],"temperature_sources":{}}
+        self.data={"presets":{},"palettes":{},"history":[],"temperature_sources":{},"colour24_profiles":{}}
         self.storage_lock=asyncio.Lock()
         self.processing=asyncio.Semaphore(1)
         self.jobs={}
@@ -131,7 +131,7 @@ class Studio:
 
     def public_state(self):
         devices, diagnostics = self.discovery()
-        return {"devices":devices,"discovery":diagnostics,"presets":PRESETS|self.data["presets"],"palettes":self.data["palettes"],"history":[{k:v for k,v in h.items() if k not in ("source","preview","original","result_photo","colour24_live_config","colour24_cached_config")} for h in self.data["history"]],"library":version("py-opendisplay"),"version":VERSION,"jobs":self.jobs,"temperature_sources":dict(self.data["temperature_sources"])}
+        return {"devices":devices,"discovery":diagnostics,"presets":PRESETS|self.data["presets"],"palettes":self.data["palettes"],"history":[{k:v for k,v in h.items() if k not in ("source","preview","original","result_photo","colour24_live_config","colour24_cached_config","colour24_reread_config","colour24_effective_config")} for h in self.data["history"]],"library":version("py-opendisplay"),"version":VERSION,"jobs":self.jobs,"temperature_sources":dict(self.data["temperature_sources"]),"colour24_profiles":{k:{j:v for j,v in p.items() if j!="display_packets"} for k,p in self.data["colour24_profiles"].items()}}
 
     @staticmethod
     def validate_temperature(value):
@@ -193,6 +193,26 @@ class Studio:
             if name in self.data["palettes"]: raise ValueError("Palette name already exists; choose a new versioned name")
             self.data["palettes"][name]={"device_id":device_id,"rgb":rgb,"temperature":temperature,"temperature_entity":source}; await self.store.async_save(self.data)
 
+    async def set_colour24_profile(self,device_id,readback):
+        e=self.entry(device_id)
+        profile=None if readback is None else validate_readback(readback,e.runtime_data.device_config)
+        async with self.storage_lock:
+            if profile is None: self.data["colour24_profiles"].pop(device_id,None)
+            else: self.data["colour24_profiles"][device_id]=profile
+            await self.store.async_save(self.data)
+
+    def colour24_config(self,device_id,cfg,firmware=None):
+        """For panel 35 only: prefer usable current data, then explicit readback."""
+        if not is_panel35(cfg): return cfg,"native"
+        try:
+            resolve_colour24(cfg)
+            return cfg,"native"
+        except (ValueError,TypeError):
+            profile=self.data["colour24_profiles"].get(device_id)
+            if profile is None:
+                raise ValueError("Incomplete Colour24 configuration. Import this display's diagnostic JSON in the panel; no frames sent.") from None
+            return imported_config(profile,cfg,firmware),"imported-readback"
+
     async def preview(self,device_id,data,s):
         if device_id is None or device_id == "":
             if s.mode != "full" or s.palette:
@@ -200,6 +220,9 @@ class Studio:
             cfg=offline_spectra_config(); p=None; profile="offline_spectra6_800x480"
         else:
             e=self.entry(device_id); cfg=e.runtime_data.device_config; p=self.palette(s,device_id); profile="native_cached"
+            if s.mode=="colour24" and is_panel35(cfg):
+                cfg,origin=self.colour24_config(device_id,cfg)
+                if origin=="imported-readback": profile=origin
         async with self.processing:
             result,_=await self.hass.async_add_executor_job(prepare,data,cfg,s,p)
         return {**result,"profile":profile}
@@ -315,7 +338,7 @@ class Studio:
             raw=e.data.get("encryption_key")
             if raw is not None and (not isinstance(raw,str) or len(raw)!=32): raise RuntimeError("Invalid native encryption key; reauthenticate OpenDisplay")
             key=bytes.fromhex(raw) if raw is not None else None
-            async with od.connect(address=address,ble_device=ble,encryption_key=key) as dev:
+            async with od.connect(address=address,ble_device=ble,encryption_key=key,rotate_legacy_key=False) as dev:
                 cfg=dev.config.cached
                 if not cfg or not cfg.displays: raise RuntimeError("Device has no display configuration")
                 if s.mode == "colour24":
@@ -326,6 +349,27 @@ class Studio:
                     if cached is not None:
                         rec["colour24_cached_config"]=diagnostic_snapshot(cached)
                     rec["colour24_library_runtime"]=getattr(od,"__version__","unknown")
+                    if is_panel35(cfg) and getattr(cfg.displays[0],"color_scheme",None) in (0,4) and getattr(od,"__version__",None)=="8.3.1":
+                        try: resolve_colour24(cfg)
+                        except (ValueError,TypeError):
+                            # The standalone diagnostic explicitly called config.read().
+                            # Retry once on this connection before resorting to a user-bound readback.
+                            cfg=await dev.config.read()
+                            rec["colour24_reread_config"]=diagnostic_snapshot(cfg)
+                            if not is_panel35(cfg): raise ValueError("Re-read panel identity differs; no frames sent")
+                        try: resolve_colour24(cfg)
+                        except (ValueError,TypeError):
+                            if device_id in self.data["colour24_profiles"]:
+                                fw=await dev.legacy.read_firmware_version()
+                                # Match the capture's firmware release before using its mapping.
+                                cfg,origin=self.colour24_config(device_id,cfg,fw)
+                            else:
+                                cfg,origin=self.colour24_config(device_id,cfg)
+                        else: origin="native"
+                        rec["colour24_config_source"]=origin
+                        if origin=="imported-readback":
+                            rec["colour24_effective_config"]=diagnostic_snapshot(cfg)
+                            rec["colour24_profile_firmware"]=dict(self.data["colour24_profiles"][device_id]["firmware"])
                 async with self.processing:
                     result,prepared=await self.hass.async_add_executor_job(prepare,data,cfg,s,p)
                 rec.update(result)
@@ -369,6 +413,21 @@ class Studio:
                 # Never persist raw credential-bearing exceptions.
                 rec["error"]=type(err).__name__
                 if isinstance(err,(ValueError,RuntimeError)): rec["error"]+=": "+str(err)[:300]
+                # These specific protocol errors contain only mode/temperature
+                # metadata (never a connection address or key). Preserve the
+                # distinction between ambient sensor and reported panel temp.
+                elif s.mode=="colour24" and type(err).__name__=="DriveModeSubstitutedError":
+                    actual=getattr(err,"actual",None); temp=getattr(err,"temp_c",None)
+                    rec["reported_panel_temperature"]=temp if type(temp) in (int,float) and math.isfinite(temp) else None
+                    rec["actual_drive_mode"]=actual if type(actual) is int else None
+                    rec["error"]+=f": firmware selected mode {rec['actual_drive_mode']} instead of colour24"
+                    if rec["reported_panel_temperature"] is not None: rec["error"]+=f" at panel temperature {rec['reported_panel_temperature']} °C"
+                    rec["error"]+="; no image frames sent"
+                elif s.mode=="colour24" and type(err).__name__=="DriveModeTemperatureError":
+                    lo,hi=getattr(err,"temp_min_c",None),getattr(err,"temp_max_c",None)
+                    rec["error"]+=": panel temperature outside Colour24 window"
+                    if type(lo) is int and type(hi) is int: rec["error"]+=f" ({lo}–{hi} °C)"
+                    rec["error"]+="; no image frames sent"
                 try:
                     await self.record(rec)
                 except Exception as storage_err:

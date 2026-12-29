@@ -120,3 +120,68 @@ def test_diagnostic_snapshot_bounds_and_parser_error():
     assert data['display_packets'][1]['truncated']
     assert len(data['display_packets'][1]['hex'])==8192
     assert data['omitted_packets']==3
+
+
+def captured_readback():
+    import json
+    from pathlib import Path
+    return json.loads((Path(__file__).parent/'fixtures'/'spectra6-panel35-fw340.json').read_text())
+
+
+def incomplete_panel35():
+    return NS(displays=[NS(instance_number=0,panel_ic_type=35,pixel_width=800,pixel_height=480,color_scheme=0,rotation=0,rotation_enum=0,ppi=128)],length_prefixed_packets=[],display_modes=[],display_panels=[])
+
+
+def test_captured_panel35_readback_exact_mapping():
+    from studio_under_test.colour24 import validate_readback, imported_config
+    raw=captured_readback();live=incomplete_panel35()
+    profile=validate_readback(raw,live)
+    assert len(profile['display_packets'])==2
+    assert profile['mode_index']==9
+    assert (profile['temperature_min'],profile['temperature_max'],profile['temperature_policy'])==(25,30,1)
+    cfg=imported_config(profile,live,raw['firmware']);mode,cal=resolve(cfg)
+    assert (mode.mode_index,mode.passes,mode.color_scheme)==(9,3,4)
+    assert (cal.flags,len(cal.entries),cal.entries[0],cal.entries[-1])==(3,24,(33,10243,-147,425),(304,5115,602,-2179))
+    assert live.displays[0].color_scheme==0 and live.length_prefixed_packets==[]
+    assert tuple((cal.entries[0][0]>>(3*p))&7 for p in range(3))==(1,4,0)
+
+
+def test_readback_refuses_wrong_panel_or_firmware_and_conflicting_live_packet():
+    from studio_under_test.colour24 import validate_readback, imported_config
+    raw=captured_readback();live=incomplete_panel35();profile=validate_readback(raw,live)
+    with pytest.raises(ValueError,match='Firmware changed'): imported_config(profile,live,dict(major=3,minor=5,patch=0))
+    live.displays[0].panel_ic_type=36
+    with pytest.raises(ValueError,match='does not match'): imported_config(profile,live,raw['firmware'])
+    live.displays[0].panel_ic_type=35
+    live.length_prefixed_packets=[cal_packet(9)]
+    with pytest.raises(ValueError,match='conflicts'):imported_config(profile,live,raw['firmware'])
+
+
+def test_readback_rejects_bad_lengths_and_unknown_mode():
+    from studio_under_test.colour24 import validate_readback
+    raw=captured_readback();live=incomplete_panel35();raw['display_packets'][-2]['length']-=1
+    with pytest.raises(ValueError,match='length mismatch'):validate_readback(raw,live)
+    raw=captured_readback();raw['display_packets'].pop(6)
+    with pytest.raises(ValueError,match='named Colour24'):validate_readback(raw,live)
+    raw=captured_readback();raw['unparsed_tail_size']=1
+    with pytest.raises(ValueError,match='no unparsed tail'):validate_readback(raw,live)
+
+
+def test_captured_calibration_all_24_indices_three_frames(monkeypatch):
+    from studio_under_test.colour24 import validate_readback, imported_config
+    import numpy as np
+    raw=captured_readback();live=incomplete_panel35();mode,cal=resolve(imported_config(validate_readback(raw,live),live))
+    enc=types.ModuleType('opendisplay.encoding.images')
+    def encode(im,*,bwgbry_mapping,half_planes):
+        assert bwgbry_mapping is False and half_planes is False
+        a=np.asarray(im);return ((a[:,::2]<<4)|a[:,1::2]).tobytes()
+    enc.encode_4bpp=encode;monkeypatch.setitem(sys.modules,'opendisplay.encoding.images',enc)
+    indices=(np.arange(800*480,dtype=np.int32)%24).reshape(480,800)
+    frames=pack_frames(indices,cal,mode.color_scheme)
+    # Independent reference reads original packed little-endian uint16 values directly.
+    b=bytes.fromhex(raw['display_packets'][-2]['hex']);codes=[int.from_bytes(b[4+i*8:6+i*8],'little') for i in range(24)]
+    expected=bytearray()
+    for p in range(3):
+        for i in range(0,800*480,2):
+            expected.append((((codes[i%24]>>(3*p))&7)<<4)|((codes[(i+1)%24]>>(3*p))&7))
+    assert len(frames)==576000 and frames==bytes(expected)

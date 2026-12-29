@@ -87,3 +87,7 @@ Accept the full packed uint16 codes and signed media-relative Lab values describ
 ### v0.1.7 — diagnostic capture for Colour24 routing
 
 A Colour24 attempt now records bounded, display-only mode and calibration packets and live versus native cached display metadata, even on preparation failure. Inspect the attempt in Experiments after Refresh devices. No change to firmware, encoder or native dependencies. The aim is to reproduce the actual configuration rather than guess another correction.
+
+### v0.1.8 — Colour24 readback fallback
+
+If native HA config is incomplete, expand **Colour24 diagnostic profile** for the selected real device and import the diagnostic JSON obtained by directly reading that device with py-opendisplay 8.16.0. Import is explicit, per-device and removable; it is not a generic palette, and the fixture is not automatically applied. The sender retries the live read, prefers valid current config, and verifies the imported profile against the live panel and firmware release when needed. The firmware must still acknowledge the requested index and pass count before frames are sent. The captured mode permits 25–30 °C and can be substituted by firmware; the room sensor is not the panel temperature. Full is unchanged. The capture is retained as a regression fixture, and physical Colour24 success remains to be demonstrated.

@@ -62,3 +62,17 @@ def test_real_831_colour24_bridge():
     assert result['colour24_mode_index']==6
     assert len(prepared.frames)==800*480//2*3
     assert Image.open(io.BytesIO(base64.b64decode(result['preview']))).size==(800,480)
+
+
+def test_real_831_captured_panel35_profile():
+    if os.environ.get('REQUIRE_OPENDISPLAY') == '1':
+        import opendisplay as od
+    else:
+        od=pytest.importorskip('opendisplay')
+    from test_colour24 import captured_readback,incomplete_panel35
+    from studio_under_test.colour24 import validate_readback,imported_config
+    raw=captured_readback();live=incomplete_panel35();live.displays[0].rotation_enum=od.Rotation.ROTATE_0
+    cfg=imported_config(validate_readback(raw,live),live,raw['firmware'])
+    result,prepared=prepare(swatches(80,48),cfg,Settings(mode='colour24',dither='floyd-steinberg'))
+    assert result['colour24_mode_index']==9 and len(prepared.frames)==576000
+    assert Image.open(io.BytesIO(base64.b64decode(result['preview']))).size==(800,480)

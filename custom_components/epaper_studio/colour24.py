@@ -189,3 +189,83 @@ def prepare_spectra(im,config,kw):
     processed=dither_image(fitted,palette,DitherOptions(mode=kw['dither_mode'],**opts))
     if processed.mode!='P': raise ValueError('Dithering did not produce indexed Colour24 pixels')
     return mode,pack_frames(np.asarray(processed),cal,mode.color_scheme),processed,model
+
+# A user-selected, device-bound readback is a fallback for incomplete HA
+# config reads. It never writes configuration or substitutes a generic palette.
+def is_panel35(config):
+    ds=getattr(config,'displays',None) or ()
+    return len(ds)==1 and (getattr(ds[0],'panel_ic_type',None),getattr(ds[0],'pixel_width',None),getattr(ds[0],'pixel_height',None),getattr(ds[0],'instance_number',None))==(35,800,480,0)
+
+
+def firmware_triplet(fw):
+    if not isinstance(fw,dict) or any(type(fw.get(k)) is not int or not 0<=fw[k]<=255 for k in ('major','minor','patch')):
+        raise ValueError('Colour24 profile requires a firmware major/minor/patch version')
+    return tuple(fw[k] for k in ('major','minor','patch'))
+
+
+def profile_config(profile, display):
+    from types import SimpleNamespace
+    # An isolated preparation object only; the native cached config is never mutated.
+    d=SimpleNamespace(instance_number=0,panel_ic_type=35,pixel_width=800,pixel_height=480,
+        color_scheme=4,rotation_enum=display.rotation_enum,rotation=getattr(display,'rotation',0),ppi=getattr(display,'ppi',None))
+    return SimpleNamespace(displays=[d],display_panels=[],display_modes=[],length_prefixed_packets=[
+        SimpleNamespace(packet_type=int(p['type'],16),body=bytes.fromhex(p['hex'])) for p in profile['display_packets']])
+
+
+def validate_readback(raw, config):
+    """Accept only the display-only JSON readback from the diagnostic script.
+
+    Strip all other fields before persistence, and validate the captured named
+    mode and its calibration; this does not authenticate the physical device.
+    The administrator explicitly binds the readback to a selected HA device.
+    """
+    from types import SimpleNamespace
+    if not is_panel35(config) or getattr(config.displays[0],'color_scheme',None) not in (0,4):
+        raise ValueError('Imported Colour24 profile requires panel 35, 800x480, instance 0')
+    if not isinstance(raw,dict) or raw.get('unparsed_tail_size')!=0:
+        raise ValueError('Choose a complete Colour24 diagnostic JSON (no unparsed tail)')
+    ds=raw.get('displays')
+    if not isinstance(ds,list) or len(ds)!=1 or not isinstance(ds[0],dict) or tuple(ds[0].get(k) for k in ('panel','width','height','color_scheme'))!=(35,800,480,4):
+        raise ValueError('Readback does not describe the supported 800x480 Spectra 6 panel')
+    fw=firmware_triplet(raw.get('firmware'))
+    if fw[0]!=3: raise ValueError('Readback requires OpenDisplay firmware 3.x')
+    packets=raw.get('display_packets')
+    if not isinstance(packets,list) or not 1<=len(packets)<=24:
+        raise ValueError('Invalid readback packet list')
+    clean=[]
+    for p in packets:
+        if not isinstance(p,dict) or p.get('type') not in ('0xae','0xb0','0xb1') or not isinstance(p.get('hex'),str) or len(p['hex'])>8192 or p.get('truncated'):
+            raise ValueError('Invalid or truncated readback packet')
+        b=bytes.fromhex(p['hex'])
+        if type(p.get('length')) is not int or p['length']!=len(b): raise ValueError('Readback packet length mismatch')
+        clean.append({'type':p['type'],'length':len(b),'hex':b.hex()})
+    profile={'firmware':dict(zip(('major','minor','patch'),fw)), 'display_packets':clean}
+    cfg=profile_config(profile,config.displays[0]); mode,cal=resolve(cfg)
+    if mode.source!='named-config': raise ValueError('Readback must include the named Colour24 mode and calibration')
+    # Only the selected mode and calibration are required for host rendering.
+    # Keep no other mode sequences or panel settings in persistent storage.
+    profile['display_packets']=[p for p in clean if (p['type']=='0xae' and mode_header(bytes.fromhex(p['hex'])).name=='colour24') or (p['type']=='0xb0' and bytes.fromhex(p['hex'])[:2]==bytes((0,mode.mode_index)))]
+    profile['mode_index']=mode.mode_index
+    profile['temperature_min']=mode.temp_min_c
+    profile['temperature_max']=mode.temp_max_c
+    profile['temperature_policy']=mode.temp_policy
+    return profile
+
+
+def imported_config(profile, current, firmware=None):
+    """Use a captured profile only when current config is incomplete, not contradictory."""
+    if not is_panel35(current) or getattr(current.displays[0],'color_scheme',None) not in (0,4):
+        raise ValueError('Imported Colour24 profile does not match the live panel')
+    if firmware is not None and firmware_triplet(firmware)!=firmware_triplet(profile['firmware']):
+        raise ValueError('Firmware changed since Colour24 readback; import a fresh diagnostic JSON')
+    cfg=profile_config(profile,current.displays[0]); mode,cal=resolve(cfg)
+    # If some current packet data is available, do not mask conflicting live data.
+    for b in bodies(current,0xae):
+        if len(b)>=2 and b[0]==0:
+            m=mode_header(b)
+            if m.name=='colour24' or m.mode_index==mode.mode_index:
+                if b not in bodies(cfg,0xae): raise ValueError('Live Colour24 mode conflicts with the imported readback')
+    for b in bodies(current,0xb0):
+        if len(b)>=2 and b[:2]==bytes((0,mode.mode_index)) and b not in bodies(cfg,0xb0):
+            raise ValueError('Live Colour24 calibration conflicts with the imported readback')
+    return cfg

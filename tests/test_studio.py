@@ -364,9 +364,91 @@ def test_failed_colour24_preserves_live_and_cached_metadata(adapter,monkeypatch)
         monkeypatch.setattr(adapter,'prepare',fail)
         with pytest.raises(RuntimeError,match='legacy non-Spectra'):await studio.send('d',swatches(30,20),Settings(mode='colour24'),22)
         rec=studio.data['history'][0]
-        assert rec['status']=='failed' and rec['studio_version']=='0.1.7'
+        assert rec['status']=='failed' and rec['studio_version']=='0.1.8'
         assert rec['colour24_live_config']['displays'][0]['color_scheme']==7
         assert rec['colour24_cached_config']['displays'][0]['color_scheme']==4
         assert rec['colour24_library_runtime']=='8.3.1'
         assert not studio.jobs and runtime.upload_task is None
+    asyncio.run(run())
+
+
+def test_imported_profile_persistence_preview_and_isolation(adapter,monkeypatch):
+    from test_colour24 import captured_readback,incomplete_panel35
+    from studio_under_test.colour24 import resolve
+    async def run():
+        cfg=incomplete_panel35();studio,_,_=discovery_fixture(adapter,monkeypatch,[cfg,incomplete_panel35()])
+        await studio.set_colour24_profile('d0',captured_readback())
+        def prep(data,config,s,p):
+            assert resolve(config)[0].mode_index==9
+            return {'preview':'image'},object()
+        monkeypatch.setattr(adapter,'prepare',prep)
+        assert (await studio.preview('d0',b'image',Settings(mode='colour24')))['profile']=='imported-readback'
+        assert 'display_packets' not in studio.public_state()['colour24_profiles']['d0']
+        assert studio.store.data['colour24_profiles']['d0']['mode_index']==9
+        with pytest.raises(ValueError,match='Import this display'):await studio.preview('d1',b'image',Settings(mode='colour24'))
+        await studio.set_colour24_profile('d0',None)
+        assert studio.data['colour24_profiles']=={}
+        assert cfg.displays[0].color_scheme==0
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('reread_valid,firmware_changed',[(True,False),(False,False),(False,True)])
+def test_colour24_real_capture_send_preparation(adapter,monkeypatch,reread_valid,firmware_changed):
+    from test_colour24 import captured_readback,incomplete_panel35
+    from studio_under_test.colour24 import resolve,validate_readback,imported_config
+    from contextlib import asynccontextmanager
+    async def run():
+        cfg=incomplete_panel35();raw=captured_readback();studio,entries,_=discovery_fixture(adapter,monkeypatch,[cfg])
+        e=entries[0];e.unique_id='address';e.data={}
+        await studio.set_colour24_profile('d0',raw)
+        from studio_under_test.pipeline import LegacyDriveFrames
+        called=[];frames=bytes(576000)
+        async def read():
+            called.append('read')
+            return imported_config(validate_readback(raw,cfg),cfg) if reread_valid else cfg
+        async def firmware():
+            called.append('firmware')
+            return dict(major=3,minor=5 if firmware_changed else 4,patch=0)
+        @asynccontextmanager
+        async def transaction():yield
+        legacy=types.SimpleNamespace(read_firmware_version=firmware,_transaction=transaction,_uploader=types.SimpleNamespace(supports_compression=True),_channel=object())
+        @asynccontextmanager
+        async def connect(**kw):
+            assert kw['rotate_legacy_key'] is False
+            yield types.SimpleNamespace(config=types.SimpleNamespace(cached=cfg,read=read),legacy=legacy)
+        od=types.ModuleType('opendisplay');od.__version__='8.3.1';od.connect=connect;od.RefreshMode=types.SimpleNamespace(FULL=object());monkeypatch.setitem(sys.modules,'opendisplay',od)
+        encoding=types.ModuleType('opendisplay.encoding');encoding.FIRMWARE_ZLIB_WINDOW_BITS=9
+        def fail_compress(*a,**kw):raise AssertionError('No frame data inline in START')
+        encoding.compress_image_data=fail_compress;monkeypatch.setitem(sys.modules,'opendisplay.encoding',encoding)
+        drive=types.ModuleType('opendisplay.device.drive_write')
+        async def write(uploader,channel,mode,data,*,stream,refresh,progress_callback):
+            assert (mode.mode_index,mode.passes)==(9,3) and data is frames and stream is None
+            called.append('sent');return 26
+        drive.drive_write=write;monkeypatch.setitem(sys.modules,'opendisplay.device.drive_write',drive)
+        def prep(data,config,s,p):
+            mode,cal=resolve(config);assert (mode.mode_index,mode.passes)==(9,3)
+            called.append('prepare');return {'preview':'abc'},LegacyDriveFrames(mode,frames)
+        monkeypatch.setattr(adapter,'prepare',prep)
+        if firmware_changed:
+            with pytest.raises(RuntimeError,match='Firmware changed'):await studio.send('d0',swatches(30,20),Settings(mode='colour24'),23.6)
+            assert called==['read','firmware']
+        else:
+            rec=await studio.send('d0',swatches(30,20),Settings(mode='colour24'),23.6)
+            assert rec['colour24_config_source']==('native' if reread_valid else 'imported-readback')
+            assert called==(['read','prepare','sent'] if reread_valid else ['read','firmware','prepare','sent'])
+        rec=studio.data['history'][0]
+        assert rec['colour24_reread_config']['displays'][0]['color_scheme']==(4 if reread_valid else 0)
+        assert 'colour24_reread_config' not in studio.public_state()['history'][0]
+        assert cfg.displays[0].color_scheme==0
+        if not firmware_changed:
+            class DriveModeSubstitutedError(Exception):
+                actual=0;temp_c=23
+            async def refuse(*a,**kw):raise DriveModeSubstitutedError()
+            drive.drive_write=refuse
+            sent_count=called.count('sent')
+            with pytest.raises(RuntimeError,match='firmware selected mode 0 instead of colour24 at panel temperature 23 °C; no image frames sent'):
+                await studio.send('d0',swatches(30,20),Settings(mode='colour24'),23.6)
+            assert called.count('sent')==sent_count
+            failed=studio.data['history'][0]
+            assert failed['status']=='failed' and failed['reported_panel_temperature']==23 and failed['actual_drive_mode']==0
     asyncio.run(run())
