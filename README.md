@@ -83,3 +83,7 @@ The native parser's list of modes is no longer a prerequisite to send. On 8.3.1,
 
 ### v0.1.6 — Colour24 calibration range
 Accept the full packed uint16 codes and signed media-relative Lab values described by the protocol, including colours lighter than the stock paper white. Keep three-pass extraction, structural validation, explicit firmware acceptance and no fallback. More specific diagnostics if palette construction fails. Hardware validation pending.
+
+### v0.1.7 — diagnostic capture for Colour24 routing
+
+A Colour24 attempt now records bounded, display-only mode and calibration packets and live versus native cached display metadata, even on preparation failure. Inspect the attempt in Experiments after Refresh devices. No change to firmware, encoder or native dependencies. The aim is to reproduce the actual configuration rather than guess another correction.

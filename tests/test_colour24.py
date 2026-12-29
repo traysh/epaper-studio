@@ -97,3 +97,26 @@ def test_truncated_white_point_still_rejected():
     p=cal_packet(flags=0x0b)
     with pytest.raises(ValueError,match='Truncated Colour24 calibration white point'):
         resolve(config(mode_packet(),p))
+
+
+def test_diagnostic_snapshot_has_only_display_packets():
+    from studio_under_test.colour24 import diagnostic_snapshot
+    cfg=config(mode_packet(),cal_packet(),packet(0x20,b'not-exported'),packet(0x99,b'secret'))
+    cfg.encryption_key='secret';cfg.address='secret'
+    data=diagnostic_snapshot(cfg)
+    assert data['displays'][0]['color_scheme']==4
+    assert [p['type'] for p in data['display_packets']]==['0xae','0xb0']
+    assert data['display_packets'][0]['mode']['name']=='colour24'
+    assert data['display_packets'][1]['calibration']['count']==24
+    assert bytes.fromhex(data['display_packets'][0]['hex'])==cfg.length_prefixed_packets[0].body
+    assert 'secret' not in repr(data)
+
+
+def test_diagnostic_snapshot_bounds_and_parser_error():
+    from studio_under_test.colour24 import diagnostic_snapshot
+    cfg=config(packet(0xae,b'x'),packet(0xb1,b'x'*4097),*[packet(0xb1,b'x') for _ in range(25)])
+    data=diagnostic_snapshot(cfg)
+    assert 'parse_error' in data['display_packets'][0]
+    assert data['display_packets'][1]['truncated']
+    assert len(data['display_packets'][1]['hex'])==8192
+    assert data['omitted_packets']==3

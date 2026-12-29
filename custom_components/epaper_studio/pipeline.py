@@ -190,7 +190,8 @@ def prepare(data, config, s, raw_palette=None):
             instance = config.displays[0].instance_number
             mode = next((m for m in config.display_modes if m.name.lower()==s.mode and m.instance_number==instance), None)
             if mode is None or mode.passes != 3:
-                raise RuntimeError("Cached configuration has no readable three-pass colour24 mode; the installed parser may reject firmware drive packets (0xae). Use Full or the web Toolbox; reloading alone may not help.")
+                d = config.displays[0]
+                raise RuntimeError(f"Colour24 reached the legacy non-Spectra encoder: scheme={getattr(d,'color_scheme',None)!r}, panel={getattr(d,'panel_ic_type',None)}, size={getattr(d,'pixel_width',None)}x{getattr(d,'pixel_height',None)}. See Experiments > Inspect for live configuration diagnostics; no frames sent.")
             frames, processed = prepare_multipass(im, config, mode, **checked_kwargs(prepare_multipass,kw))
             prepared = LegacyDriveFrames(mode, frames)
         else:

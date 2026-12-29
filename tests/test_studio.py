@@ -345,3 +345,28 @@ def test_legacy_colour24_inferred_attempt_without_inline_frames(adapter,monkeypa
         with pytest.raises(RuntimeError,match='Firmware refused START'):await studio.send('d',swatches(30,20),Settings(mode='colour24'),22)
         assert studio.data['history'][0]['status']=='failed' and len(sent)==1
     asyncio.run(run())
+
+
+def test_failed_colour24_preserves_live_and_cached_metadata(adapter,monkeypatch):
+    async def run():
+        studio=adapter.Studio(Hass())
+        def cfg(scheme):
+            return types.SimpleNamespace(displays=[types.SimpleNamespace(instance_number=0,color_scheme=scheme,pixel_width=800,pixel_height=480,panel_ic_type=35)],length_prefixed_packets=[])
+        cached=cfg(4);live=cfg(7);runtime=types.SimpleNamespace(upload_task=None,device_config=cached)
+        studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime,unique_id='address',data={})
+        studio.palette=lambda *a:None
+        class Connection:
+            async def __aenter__(self):return types.SimpleNamespace(config=types.SimpleNamespace(cached=live))
+            async def __aexit__(self,*a):pass
+        od=types.ModuleType('opendisplay');od.__version__='8.3.1';od.connect=lambda **kw:Connection()
+        monkeypatch.setitem(sys.modules,'opendisplay',od)
+        def fail(*a):raise RuntimeError('legacy non-Spectra encoder')
+        monkeypatch.setattr(adapter,'prepare',fail)
+        with pytest.raises(RuntimeError,match='legacy non-Spectra'):await studio.send('d',swatches(30,20),Settings(mode='colour24'),22)
+        rec=studio.data['history'][0]
+        assert rec['status']=='failed' and rec['studio_version']=='0.1.7'
+        assert rec['colour24_live_config']['displays'][0]['color_scheme']==7
+        assert rec['colour24_cached_config']['displays'][0]['color_scheme']==4
+        assert rec['colour24_library_runtime']=='8.3.1'
+        assert not studio.jobs and runtime.upload_task is None
+    asyncio.run(run())

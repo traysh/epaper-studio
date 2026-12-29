@@ -93,4 +93,4 @@ def test_831_multipass_adapter(monkeypatch):
     assert prepared.mode is mode and prepared.frames==b'encoded passes'
     assert calls==[('colour24','floyd_steinberg')] and result['preview']
     mode.passes=1
-    with pytest.raises(RuntimeError,match='three-pass'): prepare(swatches(30,20),cfg,Settings(mode='colour24'))
+    with pytest.raises(RuntimeError,match='legacy non-Spectra encoder'): prepare(swatches(30,20),cfg,Settings(mode='colour24'))

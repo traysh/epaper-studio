@@ -14,6 +14,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
 from .const import DOMAIN, VERSION, HISTORY_LIMIT
 from .pipeline import Settings, PRESETS, prepare, load_image, validate_palette, decode64, offline_spectra_config
+from .colour24 import diagnostic_snapshot
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -130,7 +131,7 @@ class Studio:
 
     def public_state(self):
         devices, diagnostics = self.discovery()
-        return {"devices":devices,"discovery":diagnostics,"presets":PRESETS|self.data["presets"],"palettes":self.data["palettes"],"history":[{k:v for k,v in h.items() if k not in ("source","preview","original","result_photo")} for h in self.data["history"]],"library":version("py-opendisplay"),"version":VERSION,"jobs":self.jobs,"temperature_sources":dict(self.data["temperature_sources"])}
+        return {"devices":devices,"discovery":diagnostics,"presets":PRESETS|self.data["presets"],"palettes":self.data["palettes"],"history":[{k:v for k,v in h.items() if k not in ("source","preview","original","result_photo","colour24_live_config","colour24_cached_config")} for h in self.data["history"]],"library":version("py-opendisplay"),"version":VERSION,"jobs":self.jobs,"temperature_sources":dict(self.data["temperature_sources"])}
 
     @staticmethod
     def validate_temperature(value):
@@ -317,6 +318,14 @@ class Studio:
             async with od.connect(address=address,ble_device=ble,encryption_key=key) as dev:
                 cfg=dev.config.cached
                 if not cfg or not cfg.displays: raise RuntimeError("Device has no display configuration")
+                if s.mode == "colour24":
+                    # Snapshot both sources before preparation, even on failure.
+                    # Exclude security packets, keys and device addresses.
+                    rec["colour24_live_config"]=diagnostic_snapshot(cfg)
+                    cached=getattr(e.runtime_data,"device_config",None)
+                    if cached is not None:
+                        rec["colour24_cached_config"]=diagnostic_snapshot(cached)
+                    rec["colour24_library_runtime"]=getattr(od,"__version__","unknown")
                 async with self.processing:
                     result,prepared=await self.hass.async_add_executor_job(prepare,data,cfg,s,p)
                 rec.update(result)

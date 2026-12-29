@@ -34,3 +34,6 @@ On the real 800×480 display with the cached mode list showing only full, load t
 
 ## v0.1.6 — calibration range regression
 Repeat Colour24 Render preview before Send to display. The old combined codes/lightness error must not occur. If palette construction fails, record the new message with palette model, mode index, flags and L* range. If preview succeeds, send once and observe the physical refresh; do not infer acceptance from the preview. Keep the prior Full reference, native integration, history, temperature source and receipt checks. No change to firmware.
+
+## v0.1.7 — diagnostic capture
+Confirm the panel header shows 0.1.7. Attempt Colour24 once, then Refresh devices, open Experiments and Inspect the newest failed or sent record. Verify `studio_version`, `colour24_library_runtime`, `colour24_live_config`, `colour24_cached_config` (if present). Copy the display-only diagnostic fields for offline reproduction. No need to retry if the same failure is recorded. Do not share source images or credential fields. Confirm routine state polling excludes raw snapshots, and repeat the Full baseline, receipt and temperature-source regression checks. This release does not claim successful Colour24 transmission.

@@ -35,6 +35,38 @@ def bodies(config, kind):
     return [bytes(p.body) for p in (getattr(config, 'length_prefixed_packets', None) or ()) if p.packet_type == kind]
 
 
+def diagnostic_snapshot(config):
+    """Display-only metadata for reproducing parser/routing failures offline.
+
+    Never export the full configuration, BLE address, auth or security packets.
+    Raw bodies are bounded and restricted to display mode/calibration/panel TLVs.
+    """
+    displays=[]
+    for d in (getattr(config, 'displays', None) or ())[:8]:
+        item={}
+        for field in ('instance_number','panel_ic_type','pixel_width','pixel_height','color_scheme','rotation'):
+            value=getattr(d,field,None)
+            if value is not None:
+                value=getattr(value,'value',value)
+                item[field]=value if type(value) in (int,str) else type(value).__name__
+        displays.append(item)
+    packets=[]
+    relevant=[p for p in (getattr(config,'length_prefixed_packets',None) or ()) if p.packet_type in (0xae,0xb0,0xb1)]
+    for p in relevant[:24]:
+        body=bytes(p.body)
+        item={'type':f'0x{p.packet_type:02x}','length':len(body),'hex':body[:4096].hex(),'truncated':len(body)>4096}
+        if p.packet_type==0xae:
+            try:
+                m=mode_header(body)
+                item['mode']={'name':m.name,'index':m.mode_index,'scheme':m.color_scheme,'passes':m.passes}
+            except ValueError as err: item['parse_error']=str(err)
+        elif p.packet_type==0xb0 and len(body)>=4:
+            instance,index,flags,count=CAL_HEAD.unpack_from(body)
+            item['calibration']={'instance':instance,'index':index,'flags':flags,'count':count}
+        packets.append(item)
+    return {'displays':displays,'display_packets':packets,'omitted_packets':max(0,len(relevant)-24)}
+
+
 def mode_header(body):
     if len(body) < MODE_HEAD.size:
         raise ValueError('Truncated display mode header')
