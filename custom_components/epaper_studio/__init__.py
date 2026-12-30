@@ -30,7 +30,7 @@ async def rpc(hass,connection,msg):
     a=msg["args"]; op=msg["op"]
     if op=="send_start" and isinstance(a.get("request_id"),str) and a["request_id"] in studio.requests:
         connection.send_result(msg["id"],studio.send_status(a["request_id"])); return
-    bulk=op in ("preview","compare","send_start","send","history","reuse","sent_preview","feedback","swatches","recipe_profile","comparison_metrics","correct_calibration","mixture_preview","mixture_measurements","pages_add_photo","pages_add_history","pages_create_recipe","pages_preview","pages_delete","pages_create_gallery","pages_buttons")
+    bulk=op in ("preview","compare","send_start","send","history","reuse","sent_preview","feedback","swatches","recipe_profile","comparison_metrics","correct_calibration","mixture_preview","mixture_measurements","pages_add_photo","pages_add_history","pages_create_recipe","pages_preview","pages_thumbnails","pages_delete","pages_create_gallery","pages_buttons")
     if studio.closed or (bulk and (studio.bulk_busy or (op != "sent_preview" and (studio.jobs or studio.request_tasks)))):
         connection.send_error(msg["id"],"studio_busy","Another image operation is active; retry after it finishes"); return
     if bulk: studio.bulk_busy=True
@@ -45,6 +45,7 @@ async def rpc(hass,connection,msg):
         elif op=="pages_add_photo": result=await studio.pages.add_photo(a["collection"],a["device_id"],decode64(a["image"]),a["label"])
         elif op=="pages_create_recipe": result=await studio.pages.create_recipe(a.get("text"),a.get("recipe"),a.get("large",False))
         elif op=="pages_preview": result=await studio.pages.preview(a["collection"],a["index"])
+        elif op=="pages_thumbnails": result=await studio.pages.thumbnails(a["collection"],a.get("offset",0),a.get("limit",12))
         elif op=="pages_delete": await studio.pages.delete(a["collection"],a.get("page"))
         elif op=="pages_buttons": await studio.pages.set_buttons(a["device_id"],a["mapping"])
         elif op=="pages_command": result=await studio.pages.command(a["device_id"],a["action"],a.get("collection"),a.get("index",0),a.get("interval",300),a.get("shuffle",False),a.get("wait_seconds",0))
@@ -168,7 +169,7 @@ async def async_setup_entry(hass,entry):
     try:
         await panel_custom.async_register_panel(hass,webcomponent_name="epaper-studio-panel",frontend_url_path=DOMAIN,sidebar_title="ePaper Studio",sidebar_icon="mdi:image-multiple",module_url=PANEL_PATH+"?v="+VERSION,require_admin=True)
         hass.services.async_register(DOMAIN,"upload_image",upload,schema=SERVICE_SCHEMA)
-        hass.services.async_register(DOMAIN,"page_control",page_control,schema=vol.Schema({vol.Required("device_id"):cv.string,vol.Required("action"):vol.In(("open","previous","next","center","play","pause","exit","stop","resend")),vol.Optional("collection"):cv.string,vol.Optional("index",default=0):int,vol.Optional("interval",default=300):int,vol.Optional("shuffle",default=False):bool,vol.Optional("wait_seconds",default=0):int}))
+        hass.services.async_register(DOMAIN,"page_control",page_control,schema=vol.Schema({vol.Required("device_id"):cv.string,vol.Required("action"):vol.In(("open","start","previous","next","center","play","pause","exit","stop","resend")),vol.Optional("collection"):cv.string,vol.Optional("index",default=0):int,vol.Optional("interval",default=300):int,vol.Optional("shuffle",default=False):bool,vol.Optional("wait_seconds",default=0):int}))
         hass.services.async_register(DOMAIN,"show_recipe",show_recipe,schema=vol.Schema({vol.Required("device_id"):cv.string,vol.Exclusive("markdown","recipe_input"):cv.string,vol.Exclusive("recipe","recipe_input"):dict,vol.Optional("large",default=False):bool}))
         studio.pages.start()
     except Exception:

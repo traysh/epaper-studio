@@ -139,3 +139,11 @@ No new Store migration, firmware changes, or additional runtime dependency. The 
 
 ## v0.3.1 — empty collection frontend regression fix
 Fixes first opening Gallery or Recipes without any selected collection or preview, which could throw before fetching metadata and leave the panel busy. Read-only collection refresh now times out after 8 seconds with a retryable error. No storage migration, BLE transport or firmware changes. Regression reproduced against v0.3.0; 172 Python and 82 JavaScript tests passed locally, nine real-library tests skipped. Browser CI covers actual tab clicks; local Chromium navigation blocked by environment policy.
+
+## v0.3.2 — Workspace redesign
+- Responsive HA-themed layout; native/EPDOptimize side-by-side previews and processing controls; common render/send actions next to the preview. Advanced controls, diagnostic profiles and raw experiment metadata are expandable.
+- Gallery and Recipes have a persistent collection selector, last-confirmed session panel, clear empty states, direct show/start actions, and bounded thumbnails. `page_control` now accepts `start` (gallery only), opening and starting the slideshow atomically only after the first page is confirmed. Multi-file import is sequential and never silently retried.
+- Existing processing engines, private storage, recipe layout, buttons, thermal guards and BLE protocol are unchanged. No favorites, flash writes, storage migration or partial refresh.
+- Browser UI test executes the actual custom element with a mock HA WebSocket, including two themes and desktop/mobile viewport checks. It is separate from the original EPDOptimize/browser integration test.
+
+Validation for v0.3.2: 174 Python tests passed (9 real-library tests skipped), 84 JavaScript tests passed, and the real Chromium UI smoke test passed with mocked HA RPC. The separate HTTP-hosted EPD browser test remains blocked locally by `ERR_BLOCKED_BY_ADMINISTRATOR`; CI still runs it. No hardware validation claimed.

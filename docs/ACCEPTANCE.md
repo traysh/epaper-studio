@@ -74,3 +74,10 @@ Select the real panel and expand **Colour24 diagnostic profile**. Import `spectr
 
 ### v0.3.1 empty collection regression
 Open Gallery on a fresh page before creating any album. Verify Create album and No collections yet are visible, and Photos is still selectable. Repeat for Recipes before saving any recipe. Create an empty album; Preview must not appear until a page is selected and its preview successfully loaded. Switch tabs and confirm stale previews are not displayed. Simulate a failed or delayed pages_state response: within 8 seconds the error is displayed and navigation is usable. Retry after reconnecting. Existing stored albums and recipes must remain intact.
+
+### v0.3.2 UI acceptance
+- Verify Photos and EPDOptimize render/send beside previews; expand advanced settings, modify values and confirm preview invalidation as before.
+- With empty gallery, create album, import several photos, verify sequential preparation and visible thumbnails. Start slideshow directly; confirm first page and then next/pause/physical buttons. Change interval/shuffle before start. Verify failed send does not arm playback.
+- With >12 pages, browse batches and show correct absolute page index. Missing thumbnail must leave preview/show available.
+- Save Markdown/JSON recipe, show from collection header, navigate with physical buttons, exit to previous gallery. Verify preserved two-column recipe display.
+- Check dark/light HA themes and narrow mobile; only the navigation strip may scroll horizontally. Re-open advanced hardware controls and check diagnostic read-only behavior. Do not remove any earlier acceptance steps.

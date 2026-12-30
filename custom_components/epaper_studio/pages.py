@@ -240,6 +240,36 @@ class Pages:
             if type(index) is not int or not 0<=index<len(c['pages']): raise ValueError('Invalid page')
             p=c['pages'][index]; data=await self.studio.io(self.assets.read,p.get('preview') or p['source']); return base64.b64encode(data).decode('ascii')
 
+    async def thumbnails(self,cid,offset,limit):
+        """One bounded, read-only batch from cached previews; never re-render photos."""
+        if type(offset) is not int or type(limit) is not int or offset<0 or not 1<=limit<=12:
+            raise ValueError('Thumbnail request must contain 1–12 pages')
+        async with self.lock:
+            c=self.collection(cid)
+            if offset>len(c['pages']): raise ValueError('Invalid thumbnail offset')
+            selected=c['pages'][offset:offset+limit]
+            def read_batch():
+                from PIL import Image, ImageOps
+                result=[]
+                for p in selected:
+                    encoded=None
+                    if p.get('preview'):
+                        try:
+                            data=self.assets.read(p['preview'])
+                            with Image.open(io.BytesIO(data)) as im:
+                                if im.width*im.height>4_000_000: raise ValueError('Preview too large for thumbnail')
+                                im.draft('RGB',(180,108)); im.thumbnail((180,108),Image.Resampling.LANCZOS)
+                                thumb=ImageOps.contain(im.convert('RGB'),(180,108))
+                                out=io.BytesIO();thumb.save(out,format='JPEG',quality=78)
+                                encoded=base64.b64encode(out.getvalue()).decode('ascii')
+                                if len(encoded)>65536: encoded=None
+                        except (OSError,ValueError,Image.DecompressionBombError):
+                            # A corrupt/missing thumbnail does not prevent navigation or full preview.
+                            encoded=None
+                    result.append({'id':p['id'],'image':encoded})
+                return result
+            return await self.studio.io(read_batch)
+
     async def delete(self,cid,page=None):
         async with self.lock:
             self.collection(cid)
@@ -263,14 +293,15 @@ class Pages:
         new=copy.deepcopy(self.data); old=new['sessions'].get(dev); s=old
         if action=='stop':
             new['sessions'].pop(dev,None); await self.commit(new); self.due.pop(dev,None); return
-        if action=='open':
+        if action in ('open','start'):
             c=self.collection(cid)
+            if action=='start' and c['kind']!='gallery': raise ValueError('Slideshow is for galleries only')
             if not c['pages'] or type(index) is not int or not 0<=index<len(c['pages']): raise ValueError('Select a valid page')
             if type(interval) is not int or not 60<=interval<=86400 or type(shuffle) is not bool: raise ValueError('Interval must be 60–86400 seconds')
             ret=None
             if c['kind']=='recipe' and old:
                 ret=old.get('return') if self.collection(old['collection'])['kind']=='recipe' else {**old,'playing':False,'return':None}
-            s={'collection':cid,'index':index,'playing':False,'interval':interval,'shuffle':shuffle,'return':ret,'confirmed':False}
+            s={'collection':cid,'index':index,'playing':action=='start','interval':interval,'shuffle':shuffle,'return':ret,'confirmed':False}
         else:
             if old is None: raise ValueError('Open a collection first')
             c=self.collection(old['collection']); n=len(c['pages']); s=copy.deepcopy(old)

@@ -37,4 +37,5 @@ jobs:
           python-version: '3.13'
       - run: pip install pillow playwright
       - run: python -m playwright install --with-deps chromium
+      - run: python tests/browser_ui.py
       - run: python tests/browser_epd.py

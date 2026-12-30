@@ -42,7 +42,7 @@ upload_image:
               device_class: temperature
 page_control:
   name: Control gallery or recipe
-  description: Open, navigate, pause or exit a saved page collection. Requires the Home Assistant connection.
+  description: Open, start a slideshow, navigate, pause or exit a saved page collection. Requires the Home Assistant connection.
   fields:
     device_id:
       required: true
@@ -53,9 +53,9 @@ page_control:
       required: true
       selector:
         select:
-          options: [open, previous, next, center, play, pause, exit, stop, resend]
+          options: [open, start, previous, next, center, play, pause, exit, stop, resend]
     collection:
-      description: Collection ID from the Gallery or Recipes panel (for open).
+      description: Collection ID from the Gallery or Recipes panel (for open or start).
       selector:
         text:
     index:

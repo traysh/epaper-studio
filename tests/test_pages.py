@@ -149,3 +149,46 @@ def test_thermal_wait_rejects_missing_sensor_before_upload(tmp_path):
         with pytest.raises(ValueError,match='temperature window'):await p.command('d','open',g,wait_seconds=1)
         assert not studio.calls and not studio.bulk_busy
     asyncio.run(run())
+
+
+def test_start_slideshow_is_atomic_and_never_plays_after_failed_upload(tmp_path):
+    async def run():
+        studio=Studio(tmp_path);store=Store();p=pages.Pages(studio,store);await p.load()
+        g=await p.create_gallery('Album');ref=studio.assets.put(b'photo')
+        studio.history['h']={'status':'sent','frame_sha256':'a'*64,'settings':{'engine':'native-png','dither':'none'},'source':ref,'device_id':'d'}
+        await p.add_history(g,'h')
+        studio.fail=True
+        with pytest.raises(RuntimeError,match='transmission'):await p.command('d','start',g,interval=60,shuffle=True)
+        assert 'd' not in p.data['sessions'] and 'd' not in p.due and not studio.bulk_busy
+        studio.fail=False;await p.command('d','start',g,interval=60,shuffle=True)
+        assert len(studio.calls)==2
+        assert p.data['sessions']['d']['playing'] and p.data['sessions']['d']['confirmed']
+        assert p.data['sessions']['d']['interval']==60 and p.data['sessions']['d']['shuffle']
+        assert p.due['d']>0
+        r=await p.create_recipe(TEXT)
+        with pytest.raises(ValueError,match='galleries only'):await p.command('d','start',r)
+        assert len(studio.calls)==2 and p.data['sessions']['d']['collection']==g
+    asyncio.run(run())
+
+
+def test_thumbnail_batch_is_bounded_and_reads_only_cached_previews(tmp_path):
+    import base64
+    async def run():
+        studio=Studio(tmp_path);store=Store();p=pages.Pages(studio,store);await p.load();g=await p.create_gallery('Album')
+        b=io.BytesIO();Image.new('RGB',(800,480),'red').save(b,format='PNG');ref=studio.assets.put(b.getvalue())
+        for i in range(14):
+            studio.history[str(i)]={'status':'sent','frame_sha256':'a'*64,'settings':{},'source':ref,'preview':ref,'device_id':'d','at':str(i)}
+            await p.add_history(g,str(i))
+        batch=await p.thumbnails(g,0,12);assert len(batch)==12
+        assert [x['id'] for x in batch]==[x['id'] for x in p.collection(g)['pages'][:12]]
+        for item in batch:
+            im=Image.open(io.BytesIO(base64.b64decode(item['image'])));assert im.size==(180,108) and im.format=='JPEG'
+            assert len(item['image'])<=65536
+        assert len(await p.thumbnails(g,12,12))==2
+        for offset,limit in [(0,13),(-1,1),(15,1),(0,True),(0,0)]:
+            with pytest.raises(ValueError):await p.thumbnails(g,offset,limit)
+        # Corrupt preview does not lead to source reprocessing, writes or uploads.
+        first=p.collection(g)['pages'][0];first['preview']={'sha256':'f'*64,'size':1}
+        assert (await p.thumbnails(g,0,1))[0]['image'] is None
+        assert not studio.calls
+    asyncio.run(run())

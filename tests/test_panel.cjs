@@ -151,3 +151,15 @@ test('pages state timeout and rejection remain recoverable without a reload',asy
   p.rpc=async()=>{throw new Error('backend failure')};await p.run(()=>p.refreshPages(),false);assert.equal(p.busy,false);assert.match(p.status,/backend failure/);
   p.rpc=async()=>({collections:[],hardware:{}});await p.run(()=>p.refreshPages(),false);assert.equal(p.failed,false);assert.equal(p.busy,false);assert.match(p.shadowRoot.innerHTML,/No collections yet/);
 });
+
+test('direct slideshow targets selected non-empty album, with settings, not active recipe',async()=>{
+ const p=panel();p.rpc=async()=>state([d]);await p.refresh();p.tab='gallery';p.pagesInfo={collections:[{id:'g',name:'Album',kind:'gallery',count:1,pages:[{id:'p',label:'Photo',mode:'full'}]},{id:'r',name:'Recipe',kind:'recipe',count:1,pages:[{id:'r1',label:'Ingredients',mode:'full'}]}],session:{collection:'r',index:0,playing:false,confirmed:true}};
+ p.pageInterval=123;p.pageShuffle=true;p.pageWait=10;p.render();assert.match(p.shadowRoot.innerHTML,/Start slideshow/);assert.match(p.shadowRoot.innerHTML,/Ingredients \/ instructions/);assert.equal(p.pageCommandArgs('start').collection,'g');assert.equal(p.pageCommandArgs('start').interval,123);assert.equal(p.pageCommandArgs('start').shuffle,true);
+ p.pendingSend='unknown';assert.throws(()=>p.pageCommandArgs('start'),/pending upload/);p.pendingSend=null;p.pagesInfo.collections[0].pages=[];assert.throws(()=>p.pageCommandArgs('start'),/Add a page/);p.render();assert.match(p.shadowRoot.innerHTML,/id="collectionstart" class="primary" disabled/);
+});
+test('thumbnails have bounded pagination, preserve absolute page indices and handle missing replies',async()=>{
+ const p=panel();p.tab='gallery';const pages=Array.from({length:26},(_,i)=>({id:String(i),label:'Photo '+i,mode:'full'}));p.pagesInfo={collections:[{id:'g',kind:'gallery',name:'Album',count:26,pages}]};const calls=[];p.rpc=async(op,a)=>{calls.push(a);return pages.slice(a.offset,a.offset+a.limit).map(x=>({id:x.id,image:'AAAA'}))};
+ await p.refreshThumbnails();p.render();assert.equal(calls[0].limit,12);assert.equal((p.shadowRoot.innerHTML.match(/class="page-thumb"/g)||[]).length,12);assert.doesNotMatch(p.shadowRoot.innerHTML,/data-pageopen="12"/);await p.refreshThumbnails();assert.equal(calls.length,1);
+ p.pageListOffset=12;await p.refreshThumbnails();p.render();assert.equal(calls.at(-1).offset,12);assert.match(p.shadowRoot.innerHTML,/data-pageopen="12"/);assert.doesNotMatch(p.shadowRoot.innerHTML,/data-pageopen="0"/);
+ p.pageListOffset=24;p.rpc=async()=>{throw new Error('test failure')};await p.refreshThumbnails();p.render();assert.match(p.shadowRoot.innerHTML,/Thumbnails unavailable/);assert.match(p.shadowRoot.innerHTML,/data-pageopen="25"/);
+});
