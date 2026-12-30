@@ -1,0 +1,184 @@
+"""Bounded editorial recipe renderer. Native RGB inks, no external fonts or network."""
+from dataclasses import dataclass
+from fractions import Fraction
+import io
+import re
+from PIL import Image, ImageDraw, ImageFont
+
+W,H=800,480
+MAX_PAGES=40
+RED=(255,0,0); BLACK=(0,0,0); WHITE=(255,255,255)
+
+@dataclass(frozen=True)
+class Recipe:
+    title:str
+    ingredients:tuple[str,...]
+    steps:tuple[str,...]
+    meta:str=''
+    language:str='en'
+
+
+def parse_recipe(text):
+    if not isinstance(text,str) or not 1<=len(text)<=16000: raise ValueError('Recipe must contain 1–16000 characters')
+    title=''; ingredients=[]; steps=[]; meta=[]; section=meta; language='en'; table=None
+    for line in text.splitlines():
+        line=line.strip()
+        if not line: continue
+        if line.startswith('# ' ) and not title: title=line[2:].strip(); continue
+        heading=line.lstrip('#').strip().rstrip(':').casefold()
+        if heading in ('ingredientes','ingredients'):
+            section=ingredients; language='pt' if heading=='ingredientes' else language; table=None; continue
+        if heading in ('preparo','modo de preparo','instructions','method','steps','preparation','preparação'):
+            section=steps; language='pt' if heading in ('preparo','modo de preparo','preparação') else language; table=None; continue
+        if heading in ('equipamentos','equipment','utensílios'):
+            section=meta; meta.append(line.lstrip('#').strip()); table=None; continue
+        if line.startswith('#') and re.match(r'^\d+[.)]\s+',heading):
+            section=steps; line=line.lstrip('#').strip()
+        if line.startswith('|') and line.endswith('|'):
+            cells=[x.strip() for x in line.strip('|').split('|')]
+            if all(re.fullmatch(r':?-{3,}:?',x) for x in cells): continue
+            if section is ingredients and table is None and cells[0].casefold() in ('ingrediente','ingredient','ingredients','ingredientes') and len(cells)>=2 and cells[1].casefold() in ('quantidade','quantity','amount'):
+                table=cells; continue
+            if section is ingredients and table and len(cells)==len(table):
+                line=' '.join((cells[1],cells[0]))+(' · '+' · '.join(f'{k}: {v}' for k,v in zip(table[2:],cells[2:]) if v) if any(cells[2:]) else '')
+            else: line=' · '.join(cells)
+        line=line.replace('**','').replace('__','')
+        # Preserve text; strip only structural list syntax, not quantities or punctuation.
+        if section is steps: line=re.sub(r'^\d+[.)]\s+','',line)
+        line=re.sub(r'^[-*+]\s+','',line)
+        section.append(line)
+    if not title or not ingredients or not steps: raise ValueError('Use # Title, ## Ingredients and ## Instructions (Portuguese headings also accepted)')
+    if len(title)>120 or len(ingredients)>100 or len(steps)>100: raise ValueError('Recipe exceeds title or section limits')
+    return Recipe(title,tuple(ingredients),tuple(steps),' · '.join(meta),language)
+
+
+def from_json(raw):
+    if not isinstance(raw,dict) or set(raw)-{'title','ingredients','steps','meta','servings','target_servings','language'}: raise ValueError('Invalid recipe JSON')
+    language=raw.get('language','en')
+    if language not in ('en','pt'): raise ValueError('Language must be en or pt')
+    title=raw.get('title'); ing=raw.get('ingredients'); steps=raw.get('steps'); meta=raw.get('meta','')
+    if not isinstance(title,str) or not isinstance(ing,list) or not isinstance(steps,list) or not isinstance(meta,str): raise ValueError('Invalid recipe fields')
+    scale=Fraction(1)
+    if 'servings' in raw or 'target_servings' in raw:
+        a,b=raw.get('servings'),raw.get('target_servings')
+        if type(a) is not int or type(b) is not int or not 1<=a<=100 or not 1<=b<=100: raise ValueError('Servings must be integers 1–100')
+        scale=Fraction(b,a); meta=(f'{b} porções' if language=='pt' else f'{b} servings')+(' · '+meta if meta else '')
+    lines=[]
+    for i in ing:
+        if isinstance(i,str):
+            if scale!=1: raise ValueError('Scaling requires structured ingredient quantities')
+            lines.append(i)
+        elif isinstance(i,dict) and set(i)=={'quantity','unit','name'} and all(isinstance(i[k],str) for k in ('unit','name')):
+            q=i['quantity']
+            if not isinstance(q,(str,int,float)) or isinstance(q,bool) or len(str(q))>24: raise ValueError('Invalid quantity')
+            try: amount=Fraction(str(q))*scale
+            except (ValueError,ZeroDivisionError): raise ValueError('Invalid quantity') from None
+            if not 0<=amount<=100000: raise ValueError('Quantity outside bounds')
+            lines.append(f'{amount} {i["unit"]} {i["name"]}'.strip())
+        else: raise ValueError('Invalid ingredient')
+    if not all(isinstance(x,str) and x.strip() for x in lines+steps): raise ValueError('Empty ingredient or instruction')
+    if not title.strip() or len(title)>120 or not lines or not steps or len(lines)>100 or len(steps)>100 or sum(map(len,lines+steps+[title,meta]))>16000: raise ValueError('Recipe exceeds limits')
+    return Recipe(title,tuple(lines),tuple(steps),meta,language)
+
+
+def font(size,bold=False,serif=False):
+    # Use fonts already installed on the host; Pillow's scalable default is portable.
+    candidates=['DejaVuSerif-Bold.ttf'] if serif else ['DejaVuSans-Bold.ttf' if bold else 'DejaVuSans.ttf']
+    for name in candidates:
+        try: return ImageFont.truetype(name,size)
+        except OSError: pass
+    return ImageFont.load_default(size=size)
+
+
+def wrap(text,f,width):
+    """Split long unbroken words too; never truncate content."""
+    lines=[]; line=''
+    for word in text.split():
+        if f.getlength(word)>width:
+            if line: lines.append(line); line=''
+            chunk=''
+            for char in word:
+                if chunk and f.getlength(chunk+char)>width: lines.append(chunk); chunk=''
+                chunk+=char
+            line=chunk; continue
+        candidate=(line+' '+word).strip()
+        if line and f.getlength(candidate)>width: lines.append(line); line=word
+        else: line=candidate
+    if line: lines.append(line)
+    return lines
+
+
+def paginate(recipe,large=False):
+    """Each entry is a (section, columns) tuple; long steps continue, numbered."""
+    f=font(29 if large else 22); row=39 if large else 29
+    maxlines=7 if large else 10
+    def entries(items,width,numbered=False):
+        out=[]
+        for i,item in enumerate(items):
+            text=f'{i+1}. {item}' if numbered else item
+            out.extend(wrap(text,f,width)); out.append('')
+        return out[:-1]
+    left=entries(recipe.ingredients,260); right=entries(recipe.steps,435,True)
+    if not large and len(left)<=maxlines and len(right)<=maxlines:
+        return [('both',[left,right])]
+    pages=[]
+    for section,items,numbered in [('ingredients',recipe.ingredients,False),('steps',recipe.steps,True)]:
+        cols=1 if large else 2; width=740 if large else 355
+        rows=entries(items,width,numbered)
+        while rows:
+            chunk=rows[:maxlines*cols]; rows=rows[maxlines*cols:]
+            pages.append((section,[chunk[i*maxlines:(i+1)*maxlines] for i in range(cols)]))
+            if len(pages)>MAX_PAGES: raise ValueError('Recipe exceeds 40 pages; split into separate recipes')
+    return pages
+
+
+def render(recipe,large=False):
+    pages=paginate(recipe,large); output=[]
+    titlefont=font(38,True,True); small=font(16,True); body=font(29 if large else 22); row=39 if large else 29
+    titles=wrap(recipe.title,titlefont,748)
+    if len(titles)>2: raise ValueError('Title needs more than two lines; shorten it')
+    # Two-line title uses a smaller, still legible header (not body text).
+    if len(titles)>1:
+        titlefont=font(29,True,True); titles=wrap(recipe.title,titlefont,748)
+        if len(titles)>2: raise ValueError('Title too long for header')
+    # Metadata is never silently cropped; put excess in an introductory page.
+    meta=wrap(recipe.meta,font(17),635) if recipe.meta else []
+    if len(meta)>1:
+        chunks=[meta[i:i+10] for i in range(0,len(meta),10)]
+        pages=[('notes',[c]) for c in chunks]+pages; meta=[]
+    if len(pages)>MAX_PAGES: raise ValueError('Too many pages')
+    labels={'ingredients':'INGREDIENTES','steps':'PREPARO','notes':'INFORMAÇÕES','both':'RECEITAS'} if recipe.language=='pt' else {'ingredients':'INGREDIENTS','steps':'INSTRUCTIONS','notes':'NOTES','both':'RECIPES'}
+    for i,(section,cols) in enumerate(pages):
+        im=Image.new('RGB',(W,H),WHITE); d=ImageDraw.Draw(im)
+        d.text((26,8),labels['both'],font=small,fill=RED)
+        for n,t in enumerate(titles): d.text((26,26+n*30),t,font=titlefont,fill=BLACK)
+        d.line((26,97,774,97),fill=BLACK,width=2)
+        if section=='both': xs=[26,332]; headers=[labels['ingredients'],labels['steps']]; divider=305
+        elif len(cols)==2: xs=[26,412]; headers=[labels[section],labels[section]+' · CONT.']; divider=397
+        else: xs=[26]; headers=[labels[section]]; divider=None
+        if divider: d.line((divider,117,divider,425),fill=BLACK,width=1)
+        for x,head,lines in zip(xs,headers,cols):
+            d.text((x,112),head,font=small,fill=RED)
+            for j,line in enumerate(lines):
+                y=141+j*(29 if section=='notes' else row)
+                f=font(17) if section=='notes' else body
+                ingredient=section=='ingredients' or (section=='both' and x==26)
+                match=re.match(r'^(\d+(?:[.,/–-]\d+)*(?:\s*(?:g|kg|ml|l|mg|tsp|tbsp))?)(\s+.*)$',line,re.I) if ingredient else None
+                if match:
+                    bold=font(29 if large else 22,True)
+                    span=bold.getlength(match[1])+f.getlength(match[2])
+                    width=260 if section=='both' else 740 if large else 355
+                    if span<=width:
+                        d.text((x,y),match[1],font=bold,fill=BLACK); d.text((x+bold.getlength(match[1]),y),match[2],font=f,fill=BLACK); continue
+                d.text((x,y),line,font=f,fill=BLACK)
+        d.line((26,440,774,440),fill=BLACK,width=1)
+        if meta: d.text((26,449),meta[0],font=font(17),fill=BLACK)
+        d.text((774,449),f'{i+1} / {len(pages)}',font=font(17),fill=BLACK,anchor='ra')
+        # Binarize antialiased glyph coverage; only nominal native inks.
+        im=im.quantize(palette=_palette(),dither=Image.Dither.NONE).convert('RGB')
+        buf=io.BytesIO(); im.save(buf,format='PNG'); output.append((section,buf.getvalue()))
+    return output
+
+
+def _palette():
+    p=Image.new('P',(1,1)); p.putpalette(list(BLACK+WHITE+RED)+list(WHITE)*253); return p

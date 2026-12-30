@@ -14,6 +14,8 @@ from .const import DOMAIN, PANEL_PATH, VERSION, MAX_IMAGE
 from .pipeline import Settings, PRESETS, decode64, swatches
 from .studio import Studio
 from .external import parse_external
+from .pages import Pages
+from homeassistant.helpers.storage import Store
 
 _LOGGER=logging.getLogger(__name__)
 CONFIG_SCHEMA=cv.config_entry_only_config_schema(DOMAIN)
@@ -28,7 +30,7 @@ async def rpc(hass,connection,msg):
     a=msg["args"]; op=msg["op"]
     if op=="send_start" and isinstance(a.get("request_id"),str) and a["request_id"] in studio.requests:
         connection.send_result(msg["id"],studio.send_status(a["request_id"])); return
-    bulk=op in ("preview","compare","send_start","send","history","reuse","sent_preview","feedback","swatches","recipe_profile","comparison_metrics","correct_calibration","mixture_preview","mixture_measurements")
+    bulk=op in ("preview","compare","send_start","send","history","reuse","sent_preview","feedback","swatches","recipe_profile","comparison_metrics","correct_calibration","mixture_preview","mixture_measurements","pages_add_photo","pages_add_history","pages_create_recipe","pages_preview","pages_delete","pages_create_gallery","pages_buttons")
     if studio.closed or (bulk and (studio.bulk_busy or (op != "sent_preview" and (studio.jobs or studio.request_tasks)))):
         connection.send_error(msg["id"],"studio_busy","Another image operation is active; retry after it finishes"); return
     if bulk: studio.bulk_busy=True
@@ -37,6 +39,16 @@ async def rpc(hass,connection,msg):
     try:
         result=None
         if op=="state": result=studio.public_state()
+        elif op=="pages_state": result=studio.pages.summary(a.get("device_id"))
+        elif op=="pages_create_gallery": result=await studio.pages.create_gallery(a["name"])
+        elif op=="pages_add_history": result=await studio.pages.add_history(a["collection"],a["history_id"])
+        elif op=="pages_add_photo": result=await studio.pages.add_photo(a["collection"],a["device_id"],decode64(a["image"]),a["label"])
+        elif op=="pages_create_recipe": result=await studio.pages.create_recipe(a.get("text"),a.get("recipe"),a.get("large",False))
+        elif op=="pages_preview": result=await studio.pages.preview(a["collection"],a["index"])
+        elif op=="pages_delete": await studio.pages.delete(a["collection"],a.get("page"))
+        elif op=="pages_buttons": await studio.pages.set_buttons(a["device_id"],a["mapping"])
+        elif op=="pages_command": result=await studio.pages.command(a["device_id"],a["action"],a.get("collection"),a.get("index",0),a.get("interval",300),a.get("shuffle",False),a.get("wait_seconds",0))
+        elif op=="pages_probe": result=await studio.pages.probe_flash(a["device_id"])
         elif op=="preview": result=await studio.preview(a.get("device_id"),decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"))
         elif op=="recipe_profile": result=await studio.recipe_profile(a["device_id"],a.get("palette24",""),a.get("temperature"))
         elif op=="mixture_preview": result=await studio.mixture_preview(a["device_id"],a.get("palette24",""),a["pairs"],a.get("temperature"))
@@ -111,7 +123,9 @@ async def _media_bytes(hass,image):
     return data
 
 async def async_setup_entry(hass,entry):
-    studio=Studio(hass); await studio.load(); hass.data[DOMAIN]=studio
+    studio=Studio(hass); await studio.load()
+    studio.pages=Pages(studio,Store(hass,1,DOMAIN+"_pages",private=True)); await studio.pages.load()
+    hass.data[DOMAIN]=studio
     async def upload(call):
         if call.context.user_id:
             user=await hass.auth.async_get_user(call.context.user_id)
@@ -131,17 +145,46 @@ async def async_setup_entry(hass,entry):
         finally:
             studio.bulk_busy=False
             studio.operation_tasks.discard(task)
+    async def authorize(call):
+        if call.context.user_id:
+            user=await hass.auth.async_get_user(call.context.user_id)
+            if user is None or not user.is_admin: raise Unauthorized()
+    async def page_control(call):
+        await authorize(call)
+        d=call.data
+        try: await studio.pages.command(d["device_id"],d["action"],d.get("collection"),d.get("index",0),d.get("interval",300),d.get("shuffle",False),d.get("wait_seconds",0))
+        except Exception as err: raise HomeAssistantError(str(err)[:400]) from None
+    async def show_recipe(call):
+        await authorize(call)
+        d=call.data
+        if studio.bulk_busy or studio.jobs or studio.request_tasks: raise HomeAssistantError("Another image operation is active")
+        try:
+            studio.entry(d["device_id"])
+            studio.bulk_busy=True
+            try: cid=await studio.pages.create_recipe(d.get("markdown"),d.get("recipe"),d.get("large",False))
+            finally: studio.bulk_busy=False
+            await studio.pages.command(d["device_id"],"open",cid)
+        except Exception as err: raise HomeAssistantError(str(err)[:400]) from None
     try:
         await panel_custom.async_register_panel(hass,webcomponent_name="epaper-studio-panel",frontend_url_path=DOMAIN,sidebar_title="ePaper Studio",sidebar_icon="mdi:image-multiple",module_url=PANEL_PATH+"?v="+VERSION,require_admin=True)
         hass.services.async_register(DOMAIN,"upload_image",upload,schema=SERVICE_SCHEMA)
+        hass.services.async_register(DOMAIN,"page_control",page_control,schema=vol.Schema({vol.Required("device_id"):cv.string,vol.Required("action"):vol.In(("open","previous","next","center","play","pause","exit","stop","resend")),vol.Optional("collection"):cv.string,vol.Optional("index",default=0):int,vol.Optional("interval",default=300):int,vol.Optional("shuffle",default=False):bool,vol.Optional("wait_seconds",default=0):int}))
+        hass.services.async_register(DOMAIN,"show_recipe",show_recipe,schema=vol.Schema({vol.Required("device_id"):cv.string,vol.Exclusive("markdown","recipe_input"):cv.string,vol.Exclusive("recipe","recipe_input"):dict,vol.Optional("large",default=False):bool}))
+        studio.pages.start()
     except Exception:
+        await studio.pages.close()
+        await studio.close()
+        for service in ("upload_image","page_control","show_recipe"): hass.services.async_remove(DOMAIN,service)
+        frontend.async_remove_panel(hass,DOMAIN)
         hass.data.pop(DOMAIN,None); raise
     return True
 
 async def async_unload_entry(hass,entry):
     studio=hass.data.get(DOMAIN)
-    if studio: await studio.close()
-    hass.services.async_remove(DOMAIN,"upload_image")
+    if studio:
+        await studio.pages.close()
+        await studio.close()
+    for service in ("upload_image","page_control","show_recipe"): hass.services.async_remove(DOMAIN,service)
     frontend.async_remove_panel(hass,DOMAIN)
     hass.data.pop(DOMAIN,None)
     return True

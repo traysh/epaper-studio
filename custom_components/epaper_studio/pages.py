@@ -1,0 +1,364 @@
+"""Private persistent page collections, HA-driven navigation and read-only hardware diagnostics."""
+from __future__ import annotations
+import asyncio
+import base64
+import copy
+import hashlib
+import io
+import logging
+import random
+import time
+import uuid
+from dataclasses import asdict
+from .assets import Assets, MAX_DISK
+from .pipeline import Settings
+from .recipes import parse_recipe, from_json, render
+from .colour24 import bodies, mode_header
+
+_LOGGER=logging.getLogger(__name__)
+NATIVE=asdict(Settings(engine='native-png',dither='none'))
+LIMIT=500
+
+
+def native_cache(prepared,cfg):
+    """Re-encode cached indexed six-ink image, check raw bytes before accepting."""
+    from PIL import Image
+    from .quality import NOMINAL
+    from opendisplay.encoding import encode_image
+    from opendisplay.device.imaging import _capabilities_from_config
+    caps=_capabilities_from_config(cfg)
+    if int(caps.color_scheme) not in (4,8) or caps.rotation or not isinstance(prepared,tuple) or len(prepared)!=3: return None
+    frame,_,processed=prepared
+    if processed.mode!='P' or processed.size!=(caps.width,caps.height) or processed.getextrema()[1]>5: return None
+    if encode_image(processed,caps.color_scheme)!=frame: return None
+    im=processed.copy(); im.putpalette([v for c in NOMINAL for v in c]+[0]*750)
+    buf=io.BytesIO(); im.convert('RGB').save(buf,format='PNG'); return buf.getvalue()
+
+
+def plan_refresh(previous,current,*,same_identity=False,verified_transport=False,temp=None,window=None,partial_count=0):
+    """Never infer on-glass identity from a successful upload or a cached file.
+
+    This is planning/diagnostics only in 0.3.0; the pinned transport cannot
+    atomically verify the old frame before a write. No HOLD codes are sent.
+    """
+    if previous is None or len(previous)!=len(current) or not same_identity or not verified_transport:
+        return {'mode':'full','changed':None,'reason':'No verified previous frame / transport'}
+    changed=sum(a!=b for a,b in zip(previous,current))
+    if not changed: return {'mode':'none','changed':0,'reason':'Verified identical frame'}
+    if temp is None or window is None or not window[0]<=temp<=window[1] or partial_count>=4 or changed>len(current)//3:
+        return {'mode':'full','changed':changed,'reason':'Temperature, refresh budget or changed area requires full'}
+    return {'mode':'partial','changed':changed,'reason':'Eligible only on a verified etag-aware transport'}
+
+
+def hardware_info(config,temp):
+    modes=[]
+    for body in bodies(config,0xae):
+        try: m=mode_header(body)
+        except ValueError: continue
+        if m.name in ('partialcool','colour24'):
+            modes.append({'name':m.name,'index':m.mode_index,'min':m.temp_min_c,'max':m.temp_max_c,
+                          'within_window':None if temp is None else m.temp_min_c<=temp<=m.temp_max_c})
+    return {'modes':modes,'partial_enabled':False,'partial_reason':'Pinned transport has no verified on-glass frame identity; full refresh only',
+            'refresh_policy':plan_refresh(None,b'',temp=temp),'flash':'Read-only probe available; no flash writes or action-table changes'}
+
+
+def collect_records(data):
+    return [p for c in data['collections'].values() for p in c['pages']]
+
+
+def event_pressed(old,new):
+    return bool(old is not None and new is not None and old.state!=new.state and old.state not in ('unknown','unavailable') and new.state not in ('unknown','unavailable') and new.attributes.get('event_type') in ('press_start','button_down'))
+
+
+class Pages:
+    def __init__(self,studio,store):
+        self.studio=studio; self.hass=studio.hass; self.store=store
+        self.assets=Assets(self.hass.config.path('.storage','epaper_studio_pages_assets'))
+        self.data={'collections':{},'sessions':{},'buttons':{}}
+        self.lock=asyncio.Lock(); self.tasks=set(); self.closed=False; self.timer=None; self.unsubscribe=None
+        self.due={}; self.last_press={}; self.errors={}
+
+    async def load(self):
+        self.data.update(await self.store.async_load() or {})
+        # Never resume unattended writes after restart. Persisted position is a bookmark, not proof of glass state.
+        for s in self.data['sessions'].values(): s.update(playing=False,confirmed=False)
+        await self.studio.io(self.assets.collect,collect_records(self.data))
+
+    async def commit(self,data):
+        records=collect_records(data)
+        if len(records)>LIMIT or self.assets.size(records)>MAX_DISK: raise ValueError('Page library exceeds 500 pages or 256 MiB')
+        async def save():
+            await self.store.async_save(data); self.data=data
+            try: await self.studio.io(self.assets.collect,records)
+            except OSError: _LOGGER.warning('Page asset cleanup deferred')
+        task=asyncio.create_task(save()); cancelled=False
+        while not task.done():
+            try: await asyncio.shield(task)
+            except asyncio.CancelledError: cancelled=True
+        task.result()
+        if cancelled: raise asyncio.CancelledError
+
+    def start(self):
+        from homeassistant.core import callback
+        @callback
+        def listener(event): self.on_event(event)
+        self.unsubscribe=self.hass.bus.async_listen('state_changed',listener)
+        self.timer=asyncio.create_task(self.loop())
+
+    def spawn(self,coro):
+        task=asyncio.create_task(coro); self.tasks.add(task); task.add_done_callback(self.tasks.discard)
+
+    async def close(self):
+        self.closed=True
+        if self.unsubscribe: self.unsubscribe(); self.unsubscribe=None
+        tasks=list(self.tasks)
+        if self.timer: tasks.append(self.timer)
+        for t in tasks: t.cancel()
+        if tasks: await asyncio.gather(*tasks,return_exceptions=True)
+
+    def on_event(self,event):
+        if self.closed or self.lock.locked() or self.studio.bulk_busy or self.studio.jobs or self.studio.request_tasks: return
+        ent=event.data.get('entity_id')
+        if not event_pressed(event.data.get('old_state'),event.data.get('new_state')): return
+        for dev,mapping in self.data['buttons'].items():
+            for action,entity in mapping.items():
+                if ent==entity and dev in self.data['sessions']:
+                    now=time.monotonic()
+                    if now-self.last_press.get(entity,-10)<0.6: return
+                    self.last_press[entity]=now; self.spawn(self.safe_command(dev,action)); return
+
+    async def safe_command(self,dev,action):
+        try: await self.command(dev,action)
+        except Exception as err: self.errors[dev]=str(err)[:300]
+
+    async def loop(self):
+        while not self.closed:
+            await asyncio.sleep(2)
+            if self.lock.locked() or self.studio.bulk_busy or self.studio.jobs or self.studio.request_tasks: continue
+            for dev,s in list(self.data['sessions'].items()):
+                if s.get('playing') and self.due.get(dev,float('inf'))<=time.monotonic():
+                    # No uncontrolled retry loop on failure. Pause on error.
+                    try: await self.command(dev,'tick')
+                    except Exception as err:
+                        self.errors[dev]=str(err)[:300]
+                        async with self.lock:
+                            new=copy.deepcopy(self.data); new['sessions'][dev]['playing']=False
+                            try: await self.commit(new)
+                            except Exception: self.data['sessions'][dev]['playing']=False
+                    break
+
+    def collection(self,cid):
+        if cid not in self.data['collections']: raise ValueError('Unknown collection')
+        return self.data['collections'][cid]
+
+    def summary(self,dev):
+        cfg=self.studio.entry(dev).runtime_data.device_config if dev else None
+        temp=self.studio.temperature_snapshot(dev)['device_temperature'] if dev else None
+        if cfg is not None:
+            try: cfg,_=self.studio.colour24_config(dev,cfg)
+            except (ValueError,TypeError): pass
+        return {'collections':[{**{k:v for k,v in c.items() if k not in ('pages','recipe')},'count':len(c['pages']),
+                  'pages':[{'id':p['id'],'label':p['label'],'section':p.get('section'),'mode':p['settings']['mode']} for p in c['pages']]} for c in self.data['collections'].values()],
+                'session':self.data['sessions'].get(dev),'buttons':self.data['buttons'].get(dev,{}),'candidates':self.candidates(dev) if dev else [],
+                'hardware':hardware_info(cfg,temp) if cfg else {},'error':self.errors.get(dev),'bytes':self.assets.size(collect_records(self.data))}
+
+    def candidates(self,dev):
+        from homeassistant.helpers import entity_registry as er
+        entry=self.studio.entry(dev); registry=er.async_get(self.hass)
+        return sorted(x.entity_id for x in er.async_entries_for_device(registry,dev,include_disabled_entities=False) if x.platform=='opendisplay' and x.config_entry_id==entry.entry_id and x.entity_id.startswith('event.'))
+
+    async def set_buttons(self,dev,mapping):
+        if not isinstance(mapping,dict) or set(mapping)-{'previous','center','next'}: raise ValueError('Invalid button mapping')
+        allowed=self.candidates(dev); values=[v for v in mapping.values() if v]
+        if not all(isinstance(v,str) for v in values): raise ValueError('Invalid event ID')
+        if len(set(values))!=len(values) or any(v not in allowed for v in values): raise ValueError('Choose distinct native button events for this device')
+        async with self.lock:
+            new=copy.deepcopy(self.data); new['buttons'][dev]={k:v for k,v in mapping.items() if v}; await self.commit(new)
+
+    @staticmethod
+    def title(name):
+        if not isinstance(name,str) or not name.strip() or len(name)>120: raise ValueError('Name must contain 1–120 characters')
+        return name.strip()
+
+    async def create_gallery(self,name):
+        async with self.lock:
+            if len(self.data['collections'])>=100: raise ValueError('Collection limit reached')
+            cid=uuid.uuid4().hex; new=copy.deepcopy(self.data); new['collections'][cid]={'id':cid,'kind':'gallery','name':self.title(name),'pages':[]}; await self.commit(new); return cid
+
+    async def add_history(self,cid,hid):
+        async with self.lock:
+            c=self.collection(cid)
+            if c['kind']!='gallery': raise ValueError('Select a gallery')
+            if len(collect_records(self.data))>=LIMIT: raise ValueError('Page limit reached')
+            async with self.studio.storage_lock:
+                h=self.studio.get_history(hid)
+                if h.get('status')!='sent' or not h.get('frame_sha256') or h.get('calibration_chart'): raise ValueError('Only confirmed photo uploads with a frame hash can be saved')
+                def copy_page():
+                    cached=h.get('page_source'); s=asdict(Settings.parse(h['settings']))
+                    if cached: s=NATIVE.copy()
+                    p={'id':uuid.uuid4().hex,'label':h.get('at','Photo'),'device_id':h['device_id'],'settings':s,'frame_sha256':h['frame_sha256'],
+                       'palette_snapshot':None if cached else h.get('palette_snapshot'),'source':self.assets.put(self.studio.assets.read(cached or h['source']))}
+                    if cached and (h.get('external_source') or h.get('source')): p['page_original']=self.assets.put(self.studio.assets.read(h.get('external_source') or h['source']))
+                    if h.get('preview'): p['preview']=self.assets.put(self.studio.assets.read(h['preview']))
+                    if not cached and h.get('external_render') and h.get('external_source'):
+                        p['external_source']=self.assets.put(self.studio.assets.read(h['external_source'])); p['external_render']=h['external_render']
+                    return p
+                p=await self.studio.io(copy_page)
+            new=copy.deepcopy(self.data); new['collections'][cid]['pages'].append(p); await self.commit(new); return p['id']
+
+    async def add_photo(self,cid,dev,data,label):
+        from .pipeline import prepare
+        async with self.lock:
+            c=self.collection(cid)
+            if c['kind']!='gallery' or len(collect_records(self.data))>=LIMIT: raise ValueError('Select a gallery with room')
+            cfg=self.studio.entry(dev).runtime_data.device_config
+            settings=Settings(); result,prepared=await self.studio.process(prepare,data,cfg,settings,None)
+            if not result.get('frame_sha256'): raise ValueError('Renderer did not return frame hash')
+            try: cached=await self.studio.io(native_cache,prepared,cfg)
+            except Exception: cached=None  # Exact cache is optional, replay is hash checked.
+            p={'id':uuid.uuid4().hex,'label':self.title(label),'device_id':dev,'settings':NATIVE.copy() if cached else asdict(settings),'frame_sha256':result['frame_sha256'],'source':await self.studio.io(self.assets.put,cached or data),'preview':await self.studio.io(self.assets.put,result['preview'])}
+            if cached: p['page_original']=await self.studio.io(self.assets.put,data)
+            new=copy.deepcopy(self.data); new['collections'][cid]['pages'].append(p); await self.commit(new); return p['id']
+
+    async def create_recipe(self,text=None,raw=None,large=False):
+        if type(large) is not bool: raise ValueError('Invalid layout')
+        if (text is None)==(raw is None): raise ValueError('Provide Markdown or structured JSON')
+        recipe=parse_recipe(text) if text is not None else from_json(raw)
+        async with self.lock:
+            if len(self.data['collections'])>=100: raise ValueError('Collection limit reached')
+            images=await self.studio.process(render,recipe,large)
+            if len(collect_records(self.data))+len(images)>LIMIT: raise ValueError('Page limit reached')
+            pages=[]
+            for i,(section,png) in enumerate(images):
+                ref=await self.studio.io(self.assets.put,png)
+                pages.append({'id':uuid.uuid4().hex,'label':f'{i+1} · {section}','section':section,'settings':NATIVE.copy(),'source':ref,'preview':ref})
+            cid=uuid.uuid4().hex; new=copy.deepcopy(self.data); new['collections'][cid]={'id':cid,'name':recipe.title,'kind':'recipe','pages':pages,'recipe':asdict(recipe),'large':large}; await self.commit(new); return cid
+
+    async def preview(self,cid,index):
+        async with self.lock:
+            c=self.collection(cid)
+            if type(index) is not int or not 0<=index<len(c['pages']): raise ValueError('Invalid page')
+            p=c['pages'][index]; data=await self.studio.io(self.assets.read,p.get('preview') or p['source']); return base64.b64encode(data).decode('ascii')
+
+    async def delete(self,cid,page=None):
+        async with self.lock:
+            self.collection(cid)
+            if any(s.get('collection')==cid or (s.get('return') or {}).get('collection')==cid for s in self.data['sessions'].values()): raise ValueError('Stop/exit the active collection before deleting')
+            new=copy.deepcopy(self.data)
+            if page is None: del new['collections'][cid]
+            elif self.collection(cid)['kind']!='gallery': raise ValueError('Delete the entire recipe, not individual numbered pages')
+            else: new['collections'][cid]['pages']=[p for p in new['collections'][cid]['pages'] if p['id']!=page]
+            await self.commit(new)
+
+    async def command(self,dev,action,cid=None,index=0,interval=300,shuffle=False,wait_seconds=0):
+        if self.closed or self.lock.locked() or self.studio.bulk_busy or self.studio.jobs or self.studio.request_tasks: raise RuntimeError('Another image/page operation is active')
+        self.studio.entry(dev)
+        if type(wait_seconds) is not int or not 0<=wait_seconds<=300: raise ValueError('Thermal wait must be 0–300 seconds')
+        async with self.lock:
+            self.studio.bulk_busy=True
+            try: return await self._command(dev,action,cid,index,interval,shuffle,wait_seconds)
+            finally: self.studio.bulk_busy=False
+
+    async def _command(self,dev,action,cid,index,interval,shuffle,wait_seconds):
+        new=copy.deepcopy(self.data); old=new['sessions'].get(dev); s=old
+        if action=='stop':
+            new['sessions'].pop(dev,None); await self.commit(new); self.due.pop(dev,None); return
+        if action=='open':
+            c=self.collection(cid)
+            if not c['pages'] or type(index) is not int or not 0<=index<len(c['pages']): raise ValueError('Select a valid page')
+            if type(interval) is not int or not 60<=interval<=86400 or type(shuffle) is not bool: raise ValueError('Interval must be 60–86400 seconds')
+            ret=None
+            if c['kind']=='recipe' and old:
+                ret=old.get('return') if self.collection(old['collection'])['kind']=='recipe' else {**old,'playing':False,'return':None}
+            s={'collection':cid,'index':index,'playing':False,'interval':interval,'shuffle':shuffle,'return':ret,'confirmed':False}
+        else:
+            if old is None: raise ValueError('Open a collection first')
+            c=self.collection(old['collection']); n=len(c['pages']); s=copy.deepcopy(old)
+            if action=='exit':
+                if not s.get('return'):
+                    new['sessions'].pop(dev,None); await self.commit(new); return
+                s=s['return']; c=self.collection(s['collection'])
+            elif action in ('play','pause') or (action=='center' and c['kind']=='gallery'):
+                if c['kind']!='gallery': raise ValueError('Slideshow is for galleries only')
+                s['playing']=not s['playing'] if action=='center' else action=='play'; new['sessions'][dev]=s; await self.commit(new)
+                self.due[dev]=time.monotonic()+s['interval']; return s
+            elif action in ('previous','next','tick'):
+                if action=='tick' and not s['playing']: return s
+                if action=='tick' and s['shuffle'] and n>1: s['index']=random.choice([i for i in range(n) if i!=s['index']])
+                else:
+                    dest=s['index']+(-1 if action=='previous' else 1)
+                    s['index']=dest%n if c['kind']=='gallery' else max(0,min(n-1,dest))
+                if s['index']==old['index'] and old.get('confirmed'): self.due[dev]=time.monotonic()+s['interval']; return s
+            elif action=='center' and c['kind']=='recipe':
+                sections=[p.get('section') for p in c['pages']]; target='ingredients' if sections[s['index']]=='steps' else 'steps'
+                if target not in sections: return s
+                s['index']=sections.index(target)
+            elif action=='resend': pass
+            else: raise ValueError('Unknown page action')
+        c=self.collection(s['collection']); p=c['pages'][s['index']]
+        if p.get('device_id') and p['device_id']!=dev: raise ValueError('Photo was prepared for another display')
+        if c['kind']=='recipe':
+            d=self.studio.entry(dev).runtime_data.device_config.displays[0]
+            if (d.pixel_width,d.pixel_height)!=(800,480) or int(d.color_scheme) not in (4,8): raise ValueError('Recipes currently require 800×480 Spectra 6')
+        if p['settings']['mode']=='colour24' and wait_seconds:
+            deadline=time.monotonic()+wait_seconds
+            cfg=self.studio.entry(dev).runtime_data.device_config
+            try: cfg,_=self.studio.colour24_config(dev,cfg)
+            except (ValueError,TypeError): pass
+            while True:
+                temp=self.studio.temperature_snapshot(dev)['device_temperature']
+                mode=next((m for m in hardware_info(cfg,temp)['modes'] if m['name']=='colour24'),None)
+                if mode is None or mode['within_window'] is None: raise ValueError('No verified temperature window or device sensor; retry manually without waiting')
+                if mode['within_window']: break
+                if time.monotonic()>=deadline: raise ValueError('Device sensor remains outside Colour24 window; no frames sent')
+                await asyncio.sleep(min(5,max(0,deadline-time.monotonic())))
+        data=await self.studio.io(self.assets.read,p['source']); external=None
+        if p.get('external_source'): external=(await self.studio.io(self.assets.read,p['external_source']),p['external_render'])
+        # Failed or interrupted writes never advance the confirmed page. Do not retry automatically.
+        try:
+            result=await self.studio.send(dev,data,Settings.parse(p['settings']),expected_frame=p.get('frame_sha256'),external=external,frozen_palette=p.get('palette_snapshot'),freeze_palette=True)
+            if result.get('status')!='sent': raise RuntimeError('Page not confirmed')
+        except BaseException:
+            if old:
+                # Record uncertainty in memory immediately; persist pause on normal failures.
+                self.data['sessions'][dev]['confirmed']=False; self.data['sessions'][dev]['playing']=False
+            raise
+        s['confirmed']=True; new['sessions'][dev]=s
+        try: await self.commit(new)
+        except BaseException:
+            if dev in self.data['sessions']: self.data['sessions'][dev].update(playing=False,confirmed=False)
+            raise
+        self.due[dev]=time.monotonic()+s['interval']; self.errors.pop(dev,None); return s
+
+    async def probe_flash(self,dev):
+        """Only FLASH_INFO and FLASH_LIST, not even a preload arm. Return bounded raw replies."""
+        if self.lock.locked() or self.studio.bulk_busy or self.studio.jobs or self.studio.request_tasks: raise RuntimeError('Display busy')
+        async with self.lock:
+            self.studio.bulk_busy=True
+            try: return await self._probe_flash(dev)
+            finally: self.studio.bulk_busy=False
+
+    async def _probe_flash(self,dev):
+        import opendisplay as od
+        from homeassistant.components.bluetooth import async_ble_device_from_address
+        e=self.studio.entry(dev); runtime=e.runtime_data
+        if not hasattr(runtime,'upload_task'): raise RuntimeError('Unsupported native runtime')
+        prev=runtime.upload_task
+        if prev is not None and not prev.done(): raise RuntimeError('Native upload active')
+        async def read():
+            ble=async_ble_device_from_address(self.hass,e.unique_id,connectable=True)
+            if ble is None: raise RuntimeError('Display not reachable')
+            raw=e.data.get('encryption_key'); key=bytes.fromhex(raw) if raw is not None else None
+            async with od.connect(address=e.unique_id,ble_device=ble,encryption_key=key,rotate_legacy_key=False) as device:
+                fw=await device.legacy.read_firmware_version()
+                if (getattr(fw,'major',None),getattr(fw,'minor',None),getattr(fw,'patch',None))!=(3,4,0):
+                    raise RuntimeError('Flash diagnostic is restricted to firmware 3.4.0; no raw commands sent')
+                info=await device.legacy.send_raw(bytes.fromhex('0047'),reply=True,timeout=10)
+                if not isinstance(info,bytes) or info[:2]!=bytes.fromhex('0047'): return {'status':'unconfirmed','info':info[:512].hex() if isinstance(info,bytes) else ''}
+                slots=await device.legacy.send_raw(bytes.fromhex('0048'),reply=True,timeout=10)
+                return {'status':'read' if isinstance(slots,bytes) and slots[:2]==bytes.fromhex('0048') else 'unconfirmed-list','info':info[:512].hex(),'list':slots[:4096].hex() if isinstance(slots,bytes) else '','note':'Raw diagnostic only; not a verified capacity or slot decoder'}
+        task=asyncio.create_task(read()); runtime.upload_task=task; self.tasks.add(task)
+        try: return await task
+        finally:
+            if runtime.upload_task is task: runtime.upload_task=None
+            self.tasks.discard(task)

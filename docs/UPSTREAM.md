@@ -51,3 +51,8 @@ Review date: 2026-12-28. Library main is not guaranteed identical to Core's pinn
 
 ## v0.2.1
 - Same vendored 1.4.2 release and checksum manifest as v0.2.0; original `ditherImage`, `replaceColors`, preset/auto engine and supported WASM paths. Independent adapter uses unique appearance entries and index markers, not upstream Spectra35 firmware. Dynamic range and edge options are documented in original `src/dither/dither.ts` / `processing.ts`. Local block search, neutral correction, firmware profile conversion and mixture diagnostics are Studio extensions, not upstream EPDOptimize algorithms. Existing pinned 8.3.1 bridge and drive_write contract unchanged.
+
+## v0.3.0
+- Native HA 2026.12.3 `homeassistant/components/opendisplay/event.py`: emits legacy button_down/up plus standardized press_start/end; debounce the duplicate, ignore release. https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/components/opendisplay/event.py
+- Firmware storage tracking: https://github.com/OpenDisplay/Firmware_Unified/issues/168 — nRF52840 slot store, host support missing, new firmware 3.5 planned; read-only probe limited to 3.4.0.
+- `py-opendisplay` v8.3.1 facade `send_raw(frame, reply=True, timeout=10)` is big-endian two-byte command and returns unchecked bytes. No raw public service. https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/device/facade.py

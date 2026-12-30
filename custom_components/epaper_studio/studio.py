@@ -508,7 +508,7 @@ class Studio:
         detail=await self.history_detail(receipt["history_id"],("preview",))
         return {"preview":detail.get("preview")}
 
-    async def send(self,device_id,data,s,temperature=None,temperature_entity=None,expected_frame=None,chart=False,external=None):
+    async def send(self,device_id,data,s,temperature=None,temperature_entity=None,expected_frame=None,chart=False,external=None,frozen_palette=None,freeze_palette=False):
         if self.closed: raise RuntimeError("Studio is unloading")
         if s.engine=="colour24-recipe" and expected_frame is None: raise ValueError("Render and validate the Colour24 recipe before sending")
         if expected_frame is not None and (not isinstance(expected_frame,str) or len(expected_frame)!=64 or any(c not in "0123456789abcdef" for c in expected_frame)):
@@ -526,8 +526,14 @@ class Studio:
             temperature,source=snapshot["ambient_temperature"],snapshot["ambient_temperature_entity"]
         # Select a temperature-dependent palette once, using the same snapshot
         # that is recorded with the transmission. Freeze the actual calibration.
-        palette_name,palette_rec=self.palette_record(s,device_id,snapshot) if s.palette or s.palette24 else (None,None)
-        p=(palette_rec if s.mode=="colour24" else palette_rec["rgb"]) if palette_rec else self.palette(s,device_id)
+        if freeze_palette:
+            palette_name,palette_rec=None,frozen_palette
+            if (s.palette or s.palette24) and not palette_rec: raise ValueError("Saved page lacks its calibration snapshot")
+            if palette_rec and (palette_rec.get("device_id")!=device_id or palette_rec.get("mode","full")!=s.mode): raise ValueError("Saved calibration is incompatible with display")
+            p=(palette_rec if s.mode=="colour24" else validate_palette(palette_rec["rgb"])) if palette_rec else None
+        else:
+            palette_name,palette_rec=self.palette_record(s,device_id,snapshot) if s.palette or s.palette24 else (None,None)
+            p=(palette_rec if s.mode=="colour24" else palette_rec["rgb"]) if palette_rec else self.palette(s,device_id)
         # No await between checking and reserving. Native uploads can cancel our child task.
         task=asyncio.create_task(self._send(e,device_id,data,s,p,temperature,source,snapshot,palette_name,palette_rec,expected_frame,chart,external))
         self.tasks.add(task)
@@ -599,6 +605,14 @@ class Studio:
                     rec.update(original=external_original,original_mime="image/jpeg",preview=external_preview,preview_model="epdoptimize-frozen-palette")
                 if expected_frame is not None and result.get("frame_sha256")!=expected_frame:
                     raise ValueError("Prepared frame differs from the preview; render again with current configuration/temperature before sending")
+                # Optional exact native-ink cache, built before any physical write.
+                # A failed cache is not a failed rendering or upload.
+                if s.mode=="full" and not chart and result.get("frame_sha256"):
+                    try:
+                        from .pages import native_cache
+                        cached=await self.io(native_cache,prepared,cfg)
+                        if cached: rec["page_source"]=cached
+                    except Exception: _LOGGER.debug("Native page cache unavailable",exc_info=True)
                 self.jobs[device_id]["state"]="sending"
                 def progress(done,total):
                     job=self.jobs.get(device_id)
@@ -664,7 +678,7 @@ class Studio:
         except Exception as err:
             _LOGGER.error("Image sent but experiment storage failed: %s",type(err).__name__)
             rec["warning"]=(rec.get("warning","")+"; saving experiment history failed").lstrip("; ")
-        return {k:v for k,v in rec.items() if k not in ("source","external_source")}
+        return {k:v for k,v in rec.items() if k not in ("source","external_source","page_source")}
 
     async def close(self):
         self.closed=True

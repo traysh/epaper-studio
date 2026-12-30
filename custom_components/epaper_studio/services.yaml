@@ -40,3 +40,70 @@ upload_image:
           filter:
             - domain: sensor
               device_class: temperature
+page_control:
+  name: Control gallery or recipe
+  description: Open, navigate, pause or exit a saved page collection. Requires the Home Assistant connection.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: opendisplay
+    action:
+      required: true
+      selector:
+        select:
+          options: [open, previous, next, center, play, pause, exit, stop, resend]
+    collection:
+      description: Collection ID from the Gallery or Recipes panel (for open).
+      selector:
+        text:
+    index:
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 499
+          mode: box
+    interval:
+      default: 300
+      selector:
+        number:
+          min: 60
+          max: 86400
+          mode: box
+          unit_of_measurement: s
+    shuffle:
+      default: false
+      selector:
+        boolean:
+    wait_seconds:
+      description: Optional wait for the advertised device temperature before a Colour24 send; firmware remains authoritative.
+      default: 0
+      selector:
+        number:
+          min: 0
+          max: 300
+          mode: box
+          unit_of_measurement: s
+show_recipe:
+  name: Show recipe
+  description: Save, paginate and show a Markdown or structured JSON recipe without a browser. Use # Title, ## Ingredients and ## Instructions.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: opendisplay
+    markdown:
+      selector:
+        text:
+          multiline: true
+    recipe:
+      description: Object with title, ingredients, steps, optional servings, target_servings and meta.
+      selector:
+        object:
+    large:
+      default: false
+      selector:
+        boolean:

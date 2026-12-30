@@ -116,3 +116,9 @@ test('mixture chart uses validated recipe and never silently sends',async()=>{
  const p=panel(),calls=[];p.rpc=async(op,args)=>{calls.push([op,args]);if(op==='state')return state([d]);return {preview:'png',image:'recipe',settings:{engine:'colour24-recipe'},profile:{token:validHash},pairs:args.pairs,frame_sha256:validHash}};
  await p.refresh();p.epdSettings.palette='colour24:';p.tab='epd';p.render();assert.match(p.shadowRoot.innerHTML,/Mixture measurements/);await p.renderMixture([[0,1]]);assert.equal(p.mixtureArgs().expected_frame,validHash);assert.equal(calls.filter(([op])=>op==='send_start').length,0);p.epdSettings.palette='aitjcize';assert.throws(()=>p.mixtureArgs(),/Render mixture chart again/);
 });
+
+test('Gallery and Recipes expose navigation without favorites and hardware limitations',async()=>{
+  const p=panel();p.rpc=async(op)=>op==='state'?state([d]):{collections:[{id:'g',name:'Album',kind:'gallery',count:1,pages:[{id:'1',label:'Photo',mode:'full'}]},{id:'r',name:'Recipe',kind:'recipe',count:1,pages:[{id:'2',label:'Ingredients',mode:'full'}]}],session:{collection:'r',index:0,playing:false,confirmed:true},candidates:['event.button_1'],buttons:{previous:'event.button_1'},hardware:{partial_reason:'full refresh only'}};
+  await p.refresh();p.tab='gallery';await p.refreshPages();assert.match(p.shadowRoot.innerHTML,/Create album/);assert.match(p.shadowRoot.innerHTML,/event.button_1/);assert.match(p.shadowRoot.innerHTML,/full refresh only/);assert.match(p.shadowRoot.innerHTML,/Add saved experiment/);assert.doesNotMatch(p.shadowRoot.innerHTML,/Add favorite|Favoritar/);
+  p.tab='recipes';await p.refreshPages();assert.match(p.shadowRoot.innerHTML,/Paginate and save/);assert.match(p.shadowRoot.innerHTML,/Ingredients \/ instructions/);assert.match(p.shadowRoot.innerHTML,/Kitchen timer/);assert.doesNotMatch(p.shadowRoot.innerHTML,/Create album/);
+});

@@ -13,7 +13,7 @@ import re
 import shutil
 import tempfile
 
-IMAGE_FIELDS = ('source', 'original', 'preview', 'result_photo', 'external_source')
+IMAGE_FIELDS = ('source', 'original', 'preview', 'result_photo', 'external_source', 'page_source', 'page_original')
 JSON_FIELDS = ('colour24_live_config','colour24_cached_config','colour24_reread_config','colour24_effective_config')
 FIELDS = IMAGE_FIELDS + JSON_FIELDS
 MAX_BLOB = 12 * 1024 * 1024  # includes legacy PNG previews
