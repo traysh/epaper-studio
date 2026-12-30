@@ -6,6 +6,8 @@ EPDOptimize browser module and its assets run; only HA WebSocket is doubled.
 import base64
 import io
 import mimetypes
+import os
+import json
 from http.server import SimpleHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 import threading
@@ -36,12 +38,13 @@ def main():
     url=f'http://127.0.0.1:{s.server_port}'
     try:
         with sync_playwright() as p:
-            browser=p.chromium.launch();page=browser.new_page();errors=[];requests=[]
+            browser=p.chromium.launch(**({"executable_path":os.environ["BROWSER_EXECUTABLE"]} if os.environ.get("BROWSER_EXECUTABLE") else {}));page=browser.new_page();errors=[];requests=[]
             page.on('pageerror',lambda e:errors.append(str(e)));page.on('request',lambda r:requests.append(r.url))
-            page.goto(url);page.evaluate('''async()=>{
+            page.goto(url);page.evaluate('''async(profile)=>{
+              window.recipeProfile=profile;
               await import('/epaper_studio/panel.js');const el=document.createElement('epaper-studio-panel');document.body.appendChild(el);window.studio=el;window.calls=[];
-              el.hass={callWS:async req=>{calls.push(req);switch(req.op){case 'state':return {devices:[{id:'d',name:'Test Spectra 6',width:800,height:480,modes:['full']}],presets:{baseline:{}},palettes:{},history:[],version:'0.2.0',library:'8.3.1',jobs:{}};case 'preview':return {preview:req.args.image,original:req.args.image,frame_sha256:'a'.repeat(64)};case 'send_start':return {status:'sent',history_id:'h'};case 'sent_preview':return {preview:''};default:throw new Error('Unexpected RPC '+req.op)}}};
-            }''')
+              el.hass={callWS:async req=>{calls.push(req);switch(req.op){case 'state':return {devices:[{id:'d',name:'Test Spectra 6',width:800,height:480,modes:['full','colour24']}],presets:{baseline:{}},palettes:{},history:[],version:'0.2.1',library:'8.3.1',jobs:{}};case 'recipe_profile':return window.recipeProfile;case 'comparison_metrics':return req.args.previews.map(()=>({mean_delta_e76_blur2:1,p95_delta_e76_blur2:2,linear_luma_mae:.1}));case 'preview':return {preview:req.args.image,original:req.args.image,frame_sha256:'a'.repeat(64)};case 'send_start':return {status:'sent',history_id:'h'};case 'sent_preview':return {preview:''};default:throw new Error('Unexpected RPC '+req.op)}}};
+            }''',json.loads((ROOT.parents[2]/'tests/fixtures/recipe24-profile.json').read_text()))
             page.get_by_text('EPDOptimize',exact=True).click();page.locator('#epdfile').set_input_files({'name':'test.jpg','mimeType':'image/jpeg','buffer':photo})
             page.locator('#epdrender').click();page.wait_for_function("studio.epdCurrent() && !studio.busy",timeout=30000)
             page.locator('#epdcompare').click();page.wait_for_function("studio.epdReference && !studio.busy",timeout=30000)
@@ -57,10 +60,21 @@ def main():
             # A blue-noise render exercises the relative static asset URL.
             page.locator('[data-epd="algorithm"]').select_option('blueNoise');page.locator('#epdrender').click();page.wait_for_function("studio.epdCurrent() && !studio.busy",timeout=30000)
             assert any(r.endswith('blue-noise-1200x1600.png') for r in requests)
+            page.on('dialog',lambda dialog:dialog.accept())
+            page.locator('[data-epd="palette"]').select_option('colour24:');page.locator('[data-epd="algorithm"]').select_option('floydSteinberg')
+            page.locator('#epdrender').click();page.wait_for_function("studio.epdCurrent() && !studio.busy",timeout=30000)
+            recipe=page.evaluate('studio.epdSendArgs()');assert recipe['settings']['engine']=='colour24-recipe'
+            assert recipe['settings']['recipe_token']==recipe['external']['metadata']['recipe_token']
+            im=Image.open(io.BytesIO(base64.b64decode(recipe['image']))).convert('RGB')
+            assert im.size==(800,480) and set(im.getdata())<={(1,0,i) for i in range(24)}
+            page.locator('#epdlab').click();page.wait_for_function("studio.epdLab?.length===4 && !studio.busy",timeout=60000)
+            assert page.locator('[data-labsend]').count()==4
+            page.locator('[data-labsend="3"]').click();page.wait_for_function("!studio.busy && calls.filter(c=>c.op==='send_start').length===2",timeout=30000)
+            assert page.evaluate("calls.filter(c=>c.op==='send_start').at(-1).args.settings.engine")=='colour24-recipe'
             assert not errors,errors
             assert all(r.startswith(url) or r.startswith('data:') for r in requests),requests
             browser.close()
     finally:s.shutdown();s.server_close()
-    print('Browser smoke test passed: local assets, actual EPDOptimize, preview/compare/send, six native inks.')
+    print('Browser smoke test passed: local assets, actual EPDOptimize, preview/compare/send, six native inks and 24 recipes.')
 
 if __name__=='__main__':main()

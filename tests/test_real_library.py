@@ -131,3 +131,14 @@ def test_real_831_epdoptimize_png_matches_native_encoder(tmp_path):
     assert len(actual[0])==192000 and actual[0]==expected[0]
     import hashlib
     assert result['frame_sha256']==hashlib.sha256(actual[0]).hexdigest()
+
+
+def test_real_831_colour24_epd_recipe_wire_contract():
+    od=pytest.importorskip('opendisplay') if os.environ.get('REQUIRE_OPENDISPLAY')!='1' else __import__('opendisplay')
+    from test_recipe24 import cfg,marker,png,recipe_settings
+    from studio_under_test.recipe24 import profile,indices
+    from studio_under_test.colour24 import resolve,pack_frames
+    c=cfg();c.displays[0].rotation_enum=od.Rotation.ROTATE_0
+    p=profile(c);data=png(marker());r,actual=prepare(data,c,recipe_settings(p));mode,cal=resolve(c)
+    assert actual.frames==pack_frames(indices(data),cal,mode.color_scheme) and len(actual.frames)==576000
+    assert r['colour24_mode_index']==9

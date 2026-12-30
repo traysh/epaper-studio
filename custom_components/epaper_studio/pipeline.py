@@ -31,6 +31,7 @@ class Settings:
     palette24: str = ""
     engine: str = "native"
     lab_model: str = "upstream"
+    recipe_token: str = ""
 
     @classmethod
     def parse(cls, raw=None):
@@ -48,13 +49,18 @@ class Settings:
                 raise ValueError(f"Invalid {k}")
         if any(type(getattr(s,k)) is not bool for k in ("measured","serpentine","dbs")) or not isinstance(s.palette,str) or len(s.palette)>80:
             raise ValueError("Invalid palette or toggle")
-        if s.engine not in ("native","adaptive","native-png","colour24-chart") or s.lab_model not in ("upstream","relative-d65"):
+        if s.engine not in ("native","adaptive","native-png","colour24-chart","colour24-recipe") or s.lab_model not in ("upstream","relative-d65"):
             raise ValueError("Invalid image engine or Lab model")
         if not isinstance(s.palette24,str) or len(s.palette24)>80 or (s.palette24 and s.mode!="colour24"):
             raise ValueError("24-colour palette requires Colour24 mode")
         if s.engine=="adaptive" and s.mode!="full": raise ValueError("Adaptive processor is experimental six-colour only")
         if s.engine=="native-png" and (s.mode!="full" or s.dither!="none" or not s.serpentine or s.rotation or s.exposure!=1 or s.saturation!=1 or s.shadows or s.highlights or s.tone or s.gamut or s.dbs):
             raise ValueError("Native PNG must be exact-sized, unrotated, without image adjustments")
+        if s.engine=="colour24-recipe":
+            import re
+            if not isinstance(s.recipe_token,str) or not re.fullmatch(r"[0-9a-f]{64}",s.recipe_token) or s!=cls(mode="colour24",dither="none",engine="colour24-recipe",palette24=s.palette24,recipe_token=s.recipe_token):
+                raise ValueError("Colour24 recipe requires neutral settings and a validated calibration token")
+        elif s.recipe_token!="": raise ValueError("Unexpected Colour24 recipe token")
         if s.engine=="colour24-chart" and (s.mode!="colour24" or s.palette24 or s.rotation or s.exposure!=1 or s.saturation!=1):
             raise ValueError("Colour24 chart requires neutral unrotated firmware calibration")
         if s.mode == "colour24" and (s.shadows or s.highlights or s.tone or s.gamut or s.dbs or s.palette or not s.measured):
@@ -212,6 +218,9 @@ def offline_spectra_config():
 
 
 def prepare(data, config, s, raw_palette=None, score=False):
+    if s.engine=="colour24-recipe":
+        from .recipe24 import prepare_recipe
+        return prepare_recipe(data,config,s,raw_palette)
     import opendisplay as od
     # Native CROP means a 1:1 centre crop, not a rescaled cover. Preserve it.
     display=config.displays[0] if getattr(config,"displays",None) else None

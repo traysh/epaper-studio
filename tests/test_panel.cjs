@@ -4,7 +4,7 @@ const fs=require('node:fs');const vm=require('node:vm');
 function panel(){
   let C;const shadow={innerHTML:'',getElementById(){return null},querySelectorAll(){return []}};
   vm.runInNewContext(fs.readFileSync('custom_components/epaper_studio/frontend/panel.js','utf8'),{
-    HTMLElement:class{attachShadow(){this.shadowRoot=shadow}},customElements:{get(){},define(_,cls){C=cls}},setInterval,clearInterval,setTimeout,clearTimeout,crypto:require("node:crypto").webcrypto
+    HTMLElement:class{attachShadow(){this.shadowRoot=shadow}},customElements:{get(){},define(_,cls){C=cls}},setInterval,clearInterval,setTimeout,clearTimeout,performance,crypto:require("node:crypto").webcrypto
   });return new C();
 }
 const state=(devices=[])=>({devices,presets:{baseline:{}},palettes:{},history:[],discovery:[],version:'0.1.2',library:'8.3.1',jobs:{}});
@@ -98,4 +98,21 @@ test('changing device, source, or selected calibration invalidates prepared EPD 
 test('exact experiment replay requires fresh frame hash and drops provenance on edit',async()=>{
   const p=panel();p.rpc=async()=>state([d]);await p.refresh();p.source='saved png';p.settings={...p.settings,engine:'native-png',dither:'none'};p.replayExternal={source:'photo',metadata:{version:'1.4.2'}};
   assert.throws(()=>p.args(true),/saved EPDOptimize PNG/);p.previewFrame=validHash;assert.equal(p.args(true).external.source,'photo');p.change('engine','native');assert.equal(p.args(true).external,undefined);
+});
+
+test('Colour24 browser obtains backend calibration, carries token and requires verified hash',async()=>{
+  const p=panel(),calls=[];p.rpc=async(op,args)=>{calls.push([op,args]);if(op==='state')return state([d]);if(op==='recipe_profile')return {token:'b'.repeat(64),palette:[]};return {preview:'server',frame_sha256:validHash}};
+  await p.refresh();mockEpd(p);p.epdSettings.palette='colour24:';p.tab='epd';p.render();assert.match(p.shadowRoot.innerHTML,/Colour24 — firmware/);
+  await p.renderEpd();assert.equal(calls.at(-2)[0],'recipe_profile');const a=p.epdSendArgs();assert.equal(a.settings.mode,'colour24');assert.equal(a.settings.engine,'colour24-recipe');assert.equal(a.settings.recipe_token,'b'.repeat(64));assert.equal(a.expected_frame,validHash);
+  p.epdSettings.refine=true;assert.throws(()=>p.epdSendArgs(),/Render and validate/);
+});
+test('four-path lab uses one fitted reference and preserves exact send arguments',async()=>{
+  const p=panel(),calls=[];p.rpc=async(op,args)=>{calls.push([op,args]);if(op==='state')return state([d]);if(op==='recipe_profile')return {token:'b'.repeat(64),palette:[]};if(op==='comparison_metrics')return Array.from({length:4},()=>({mean_delta_e76_blur2:1}));return {preview:'server',frame_sha256:validHash}};
+  await p.refresh();mockEpd(p);await p.compareEpdLab();assert.equal(p.epdLab.length,4);assert.equal(p.labArgs(0).image,'reference');assert.equal(p.labArgs(1).settings.engine,'native-png');assert.equal(p.labArgs(2).settings.mode,'colour24');assert.equal(p.labArgs(3).settings.engine,'colour24-recipe');assert.equal(p.labArgs(3).expected_frame,validHash);assert.equal(p.labArgs(3).external.source,'iVBOR-source');
+  p.tab='epd';p.render();assert.match(p.shadowRoot.innerHTML,/Four-path comparison/);p.epdSettings.preset='vivid';assert.throws(()=>p.labArgs(3),/Compare again/);
+});
+
+test('mixture chart uses validated recipe and never silently sends',async()=>{
+ const p=panel(),calls=[];p.rpc=async(op,args)=>{calls.push([op,args]);if(op==='state')return state([d]);return {preview:'png',image:'recipe',settings:{engine:'colour24-recipe'},profile:{token:validHash},pairs:args.pairs,frame_sha256:validHash}};
+ await p.refresh();p.epdSettings.palette='colour24:';p.tab='epd';p.render();assert.match(p.shadowRoot.innerHTML,/Mixture measurements/);await p.renderMixture([[0,1]]);assert.equal(p.mixtureArgs().expected_frame,validHash);assert.equal(calls.filter(([op])=>op==='send_start').length,0);p.epdSettings.palette='aitjcize';assert.throws(()=>p.mixtureArgs(),/Render mixture chart again/);
 });

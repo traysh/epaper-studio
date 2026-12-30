@@ -28,7 +28,7 @@ async def rpc(hass,connection,msg):
     a=msg["args"]; op=msg["op"]
     if op=="send_start" and isinstance(a.get("request_id"),str) and a["request_id"] in studio.requests:
         connection.send_result(msg["id"],studio.send_status(a["request_id"])); return
-    bulk=op in ("preview","compare","send_start","send","history","reuse","sent_preview","feedback","swatches")
+    bulk=op in ("preview","compare","send_start","send","history","reuse","sent_preview","feedback","swatches","recipe_profile","comparison_metrics","correct_calibration","mixture_preview","mixture_measurements")
     if studio.closed or (bulk and (studio.bulk_busy or (op != "sent_preview" and (studio.jobs or studio.request_tasks)))):
         connection.send_error(msg["id"],"studio_busy","Another image operation is active; retry after it finishes"); return
     if bulk: studio.bulk_busy=True
@@ -38,6 +38,12 @@ async def rpc(hass,connection,msg):
         result=None
         if op=="state": result=studio.public_state()
         elif op=="preview": result=await studio.preview(a.get("device_id"),decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"))
+        elif op=="recipe_profile": result=await studio.recipe_profile(a["device_id"],a.get("palette24",""),a.get("temperature"))
+        elif op=="mixture_preview": result=await studio.mixture_preview(a["device_id"],a.get("palette24",""),a["pairs"],a.get("temperature"))
+        elif op=="mixture_measurements": result=await studio.mixture_measurements(a["device_id"],a.get("palette24",""),a["recipe_token"],a["pairs"],a["measured"],a.get("temperature"))
+        elif op=="comparison_metrics":
+            if not isinstance(a.get("previews"),list) or not 1<=len(a["previews"])<=4: raise ValueError("Compare up to four previews")
+            result=await studio.comparison_metrics(decode64(a["reference"]),[decode64(x) for x in a["previews"]])
         elif op=="compare": result=await studio.compare(a.get("device_id"),decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"))
         elif op=="send_start":
             settings=Settings.parse(a.get("settings"))
@@ -49,7 +55,10 @@ async def rpc(hass,connection,msg):
         elif op=="set_colour24_profile": await studio.set_colour24_profile(a["device_id"],a.get("readback"))
         elif op=="set_temperature_source": await studio.set_temperature_source(a["device_id"],a.get("entity_id"))
         elif op=="save_preset": await studio.save_preset(a["name"],a["settings"])
-        elif op=="save_palette": await studio.save_palette(a["device_id"],a["name"],a["rgb"],a.get("temperature"),a.get("mode","full"),a.get("chart_id"))
+        elif op=="correct_calibration":
+            from .quality import correct_calibration
+            result=await studio.process(correct_calibration,a["rgb"],a["correction"])
+        elif op=="save_palette": await studio.save_palette(a["device_id"],a["name"],a["rgb"],a.get("temperature"),a.get("mode","full"),a.get("chart_id"),a.get("correction"))
         elif op=="history": result=await studio.history_detail(a["id"])
         elif op=="reuse": result=await studio.reuse(a["id"])
         elif op=="feedback": await studio.feedback(a["id"],a["notes"],a.get("photo"))
@@ -79,7 +88,7 @@ async def async_setup(hass,config):
     path=Path(__file__).parent / "frontend" / "panel.js"
     await hass.http.async_register_static_paths([
         StaticPathConfig(PANEL_PATH,str(path),False),
-        StaticPathConfig("/epaper_studio/epd-engine-v0.2.0.mjs",str(path.parent/"epd-engine-v0.2.0.mjs"),False),
+        StaticPathConfig("/epaper_studio/epd-engine-v0.2.1.mjs",str(path.parent/"epd-engine-v0.2.1.mjs"),False),
         StaticPathConfig("/epaper_studio/epdoptimize-1.4.2",str(path.parent/"epdoptimize-1.4.2"),True),
     ])
     return True

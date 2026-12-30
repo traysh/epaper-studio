@@ -1,0 +1,129 @@
+{
+  "palette": [
+    {
+      "name": "recipe00",
+      "color": "#fffffe",
+      "deviceColor": "#010000"
+    },
+    {
+      "name": "recipe01",
+      "color": "#4e456c",
+      "deviceColor": "#010001"
+    },
+    {
+      "name": "recipe02",
+      "color": "#f59e7f",
+      "deviceColor": "#010002"
+    },
+    {
+      "name": "recipe03",
+      "color": "#759b87",
+      "deviceColor": "#010003"
+    },
+    {
+      "name": "recipe04",
+      "color": "#99bcff",
+      "deviceColor": "#010004"
+    },
+    {
+      "name": "recipe05",
+      "color": "#ffff70",
+      "deviceColor": "#010005"
+    },
+    {
+      "name": "recipe06",
+      "color": "#d7bf89",
+      "deviceColor": "#010006"
+    },
+    {
+      "name": "recipe07",
+      "color": "#965261",
+      "deviceColor": "#010007"
+    },
+    {
+      "name": "recipe08",
+      "color": "#b3a5a7",
+      "deviceColor": "#010008"
+    },
+    {
+      "name": "recipe09",
+      "color": "#68859f",
+      "deviceColor": "#010009"
+    },
+    {
+      "name": "recipe10",
+      "color": "#b2cf93",
+      "deviceColor": "#01000a"
+    },
+    {
+      "name": "recipe11",
+      "color": "#c3dbea",
+      "deviceColor": "#01000b"
+    },
+    {
+      "name": "recipe12",
+      "color": "#fffbc6",
+      "deviceColor": "#01000c"
+    },
+    {
+      "name": "recipe13",
+      "color": "#feccb3",
+      "deviceColor": "#01000d"
+    },
+    {
+      "name": "recipe14",
+      "color": "#7c6f77",
+      "deviceColor": "#01000e"
+    },
+    {
+      "name": "recipe15",
+      "color": "#dad5c3",
+      "deviceColor": "#01000f"
+    },
+    {
+      "name": "recipe16",
+      "color": "#ffd97b",
+      "deviceColor": "#010010"
+    },
+    {
+      "name": "recipe17",
+      "color": "#ce6864",
+      "deviceColor": "#010011"
+    },
+    {
+      "name": "recipe18",
+      "color": "#e3ec88",
+      "deviceColor": "#010012"
+    },
+    {
+      "name": "recipe19",
+      "color": "#aba086",
+      "deviceColor": "#010013"
+    },
+    {
+      "name": "recipe20",
+      "color": "#6682d3",
+      "deviceColor": "#010014"
+    },
+    {
+      "name": "recipe21",
+      "color": "#ab7c7c",
+      "deviceColor": "#010015"
+    },
+    {
+      "name": "recipe22",
+      "color": "#878a88",
+      "deviceColor": "#010016"
+    },
+    {
+      "name": "recipe23",
+      "color": "#75779f",
+      "deviceColor": "#010017"
+    }
+  ],
+  "token": "08f8a9ee4d1da398c63b329c05da8912a30cdcc71d2aa16a19d1efe9df2ea3a2",
+  "signature": "0e8e69616f6ed93e835fce5df322bbd479aad4793509593b617bda228755e3e2",
+  "model": "relative-D50-to-sRGB-clipped",
+  "temperature_min": 25,
+  "temperature_max": 30
+}

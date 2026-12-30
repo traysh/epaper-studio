@@ -16,14 +16,15 @@ HEX=re.compile(r'#[0-9a-fA-F]{6}\Z')
 
 def parse_external(value, settings, expected_frame):
     if value is None: return None
-    if settings != Settings(engine='native-png',dither='none'):
+    recipe=settings.engine=='colour24-recipe'
+    if not recipe and settings != Settings(engine='native-png',dither='none'):
         raise ValueError('EPDOptimize requires neutral native PNG encoding settings')
     if not isinstance(expected_frame,str) or not re.fullmatch(r'[0-9a-f]{64}',expected_frame):
         raise ValueError('Render and validate the EPDOptimize preview before uploading')
     if not isinstance(value,dict) or set(value)!={'source','metadata'}:
         raise ValueError('Invalid EPDOptimize submission')
     meta=value['metadata']
-    if not isinstance(meta,dict) or set(meta)!={'version','settings','palette','effective_options','width','height'} or meta['version']!=VERSION:
+    if not isinstance(meta,dict) or set(meta)!=({'version','settings','palette','effective_options','width','height'}|({'recipe_token'} if recipe else set())) or meta['version']!=VERSION:
         raise ValueError('Unsupported EPDOptimize provenance')
     try:
         raw=json.dumps(meta,allow_nan=False,separators=(',',':'))
@@ -33,17 +34,19 @@ def parse_external(value, settings, expected_frame):
     if any(type(meta[k]) is not int or not 1<=meta[k]<=2400 for k in ('width','height')) or meta['width']*meta['height']>2_000_000:
         raise ValueError('Invalid EPDOptimize display dimensions')
     palette=meta['palette']
-    if not isinstance(palette,list) or len(palette)!=6: raise ValueError('Invalid EPDOptimize palette')
-    for p in palette:
-        if not isinstance(p,dict) or set(p)!={'name','color','deviceColor'} or not isinstance(p['name'],str) or not isinstance(p['color'],str) or not isinstance(p['deviceColor'],str) or not HEX.fullmatch(p['color']) or NOMINAL.get(p['name'])!=p['deviceColor'].lower():
+    if recipe and (meta['recipe_token']!=settings.recipe_token or (meta['width'],meta['height'])!=(800,480)): raise ValueError('Invalid Colour24 recipe provenance')
+    if not isinstance(palette,list) or len(palette)!=(24 if recipe else 6): raise ValueError('Invalid EPDOptimize palette')
+    for i,p in enumerate(palette):
+        if not isinstance(p,dict) or set(p)!={'name','color','deviceColor'} or not isinstance(p['name'],str) or not isinstance(p['color'],str) or not isinstance(p['deviceColor'],str) or not HEX.fullmatch(p['color']) or (p['name']!=f'recipe{i:02d}' or p['deviceColor']!=f'#0100{i:02x}' if recipe else NOMINAL.get(p['name'])!=p['deviceColor'].lower()):
             raise ValueError('Invalid EPDOptimize ink mapping')
-    if len({p['name'] for p in palette})!=6 or len({p['color'].lower() for p in palette})!=6:
+    if len({p['name'] for p in palette})!=len(palette) or len({p['color'].lower() for p in palette})!=len(palette):
         raise ValueError('Duplicate EPDOptimize palette colours')
     s=meta['settings']
-    if not isinstance(s,dict) or set(s)!={'palette','preset','algorithm','matching','fit','rotation','engine','serpentine'}:
+    if not isinstance(s,dict) or set(s)-({'edge','compress'} if recipe else set())!=({'palette','preset','algorithm','matching','fit','rotation','engine','serpentine'}|({'refine'} if recipe else set())):
         raise ValueError('Invalid EPDOptimize settings snapshot')
     if (not isinstance(s['palette'],str) or not 1<=len(s['palette'])<=100
-        or (s['palette'] not in ('aitjcize','spectra6','boeber','legacy','ideal') and not s['palette'].startswith('custom:'))
+        or (recipe and (not s['palette'].startswith('colour24:') or type(s['refine']) is not bool or any(type(s[k]) is not bool for k in ('edge','compress') if k in s)))
+        or (not recipe and s['palette'] not in ('aitjcize','spectra6','boeber','legacy','ideal') and not s['palette'].startswith('custom:'))
         or s['preset'] not in ('auto','balanced','dynamic','vivid','soft','grayscale','restore','posterScan')
         or s['algorithm'] not in ('preset','floydSteinberg','burkes','stucki','jarvisJudiceNinke','sierra3','sierra2','atkinson','blueNoise','ordered','simple2D','riemersma','quantizationOnly')
         or s['matching'] not in ('preset','rgb','lab','chroma') or s['fit'] not in ('contain','cover','stretch')
@@ -60,6 +63,10 @@ def prepare_external_original(external, prepared):
     from PIL import Image
     import io
     data,meta=external
+    if 'recipe_token' in meta:
+        from .recipe24 import indices,appearance
+        preview=png64(appearance(indices(prepared),meta['palette']))
+        return original_preview(load_image(data,1000)),hashlib.sha256(data).hexdigest(),preview
     with Image.open(io.BytesIO(prepared)) as im:
         if im.format!='PNG' or im.size!=(meta['width'],meta['height']):
             raise ValueError('EPDOptimize metadata dimensions differ from the device PNG')

@@ -48,3 +48,6 @@ Review date: 2026-12-28. Library main is not guaranteed identical to Core's pinn
 ## v0.2.0
 - Original EPDOptimize package 1.4.2 and source commit supplied by user; distribution provenance, SHA256SUMS, license and RgbQuant notice in `custom_components/epaper_studio/frontend/epdoptimize-1.4.2/`. Upstream 72 tests executed against supplied dist/source; no modifications to upstream ESM or assets. Node CanvasLike integration tests execute exact library, not a reimplementation. Browser CI separate.
 - HA 2026.12.3 `homeassistant/components/http/server.py` `async_register_static_paths` supports both directories and files. Only static code/assets served here, never private images. Versioned module path keeps cache separate from native panel.
+
+## v0.2.1
+- Same vendored 1.4.2 release and checksum manifest as v0.2.0; original `ditherImage`, `replaceColors`, preset/auto engine and supported WASM paths. Independent adapter uses unique appearance entries and index markers, not upstream Spectra35 firmware. Dynamic range and edge options are documented in original `src/dither/dither.ts` / `processing.ts`. Local block search, neutral correction, firmware profile conversion and mixture diagnostics are Studio extensions, not upstream EPDOptimize algorithms. Existing pinned 8.3.1 bridge and drive_write contract unchanged.

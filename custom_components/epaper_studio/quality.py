@@ -83,3 +83,31 @@ def preview_metrics(reference, rendered):
     weights=np.array([.2126,.7152,.0722],dtype=np.float32)
     luma=float(np.mean(np.abs(linear(reference)@weights-linear(rendered)@weights)))
     return {'mean_delta_e76_blur2':round(float(err.mean()),3),'p95_delta_e76_blur2':round(float(np.quantile(err,.95)),3),'linear_luma_mae':round(luma,5)}
+
+
+def correct_calibration(rgb, correction):
+    """Explicit neutral reference correction in linear light.
+
+    One RGB neutral sample provides a global gain. One per patch supports
+    measured flat-field correction. References must be measured independently
+    (neutral card at the same positions, same exposure and lighting), not a
+    guess that the display's paper white is neutral. Clipping is reported.
+    """
+    import numpy as np
+    from .pipeline import validate_palette,validate_palette24
+    raw=(validate_palette24 if len(rgb)==24 else validate_palette)(rgb)
+    if not isinstance(correction,dict) or set(correction)!={'neutral','target'}: raise ValueError('Provide neutral reference samples and target RGB')
+    neutral,target=correction['neutral'],correction['target']
+    def valid(c): return isinstance(c,list) and len(c)==3 and all(type(v) is int and 16<=v<=250 for v in c)
+    if not isinstance(neutral,list) or len(neutral) not in (1,len(raw)) or not all(valid(c) for c in neutral) or not valid(target) or len(set(target))!=1:
+        raise ValueError('Provide one neutral RGB reference or one per patch, and an equal-channel target; avoid black or clipped reference samples')
+    def lin(v):
+        x=np.asarray(v,dtype=np.float64)/255
+        return np.where(x<=.04045,x/12.92,((x+.055)/1.055)**2.4)
+    gain=lin(target)/lin(neutral)
+    if np.any(gain<.25) or np.any(gain>4): raise ValueError('Reference correction exceeds safe 0.25–4× gain; retake reference with matched exposure')
+    adjusted=lin(raw)*gain
+    clipped=int(np.sum(adjusted>1))
+    adjusted=np.clip(adjusted,0,1)
+    encoded=np.rint(np.where(adjusted<=.0031308,12.92*adjusted,1.055*adjusted**(1/2.4)-.055)*255).astype(int).tolist()
+    return {'rgb':encoded,'clipped_channels':clipped,'method':'linear-neutral-gain-v1','raw':raw,'neutral':neutral,'target':target}

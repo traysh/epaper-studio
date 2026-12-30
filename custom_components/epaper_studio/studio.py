@@ -293,15 +293,21 @@ class Studio:
     async def save_preset(self,name,raw):
         if not isinstance(name,str) or not name.strip() or len(name)>80 or name in PRESETS: raise ValueError("Invalid or reserved preset name")
         s=Settings.parse(raw)
+        if s.engine=="colour24-recipe": raise ValueError("Recipe tokens are bound to a specific prepared image; save the experiment instead")
         async with self.storage_lock:
             if len(self.data["presets"])>=50 and name not in self.data["presets"]: raise ValueError("Preset limit reached")
             self.data["presets"][name]=asdict(s); await self.store.async_save(self.data)
 
-    async def save_palette(self,device_id,name,rgb,temperature=None,mode="full",chart_id=None):
+    async def save_palette(self,device_id,name,rgb,temperature=None,mode="full",chart_id=None,correction=None):
         self.entry(device_id)
         if mode not in ("full","colour24"): raise ValueError("Unknown calibration mode")
         rgb=validate_palette24(rgb) if mode=="colour24" else validate_palette(rgb)
         if not isinstance(name,str) or not name.strip() or len(name)>80 or name=="@auto": raise ValueError("Invalid palette name")
+        corrected=None
+        if correction is not None:
+            from .quality import correct_calibration
+            corrected=await self.process(correct_calibration,rgb,correction)
+            rgb=validate_palette24(corrected['rgb']) if mode=='colour24' else validate_palette(corrected['rgb'])
         signature=None
         if chart_id is not None:
             chart=self.get_history(chart_id)
@@ -320,7 +326,7 @@ class Studio:
         async with self.storage_lock:
             if len(self.data["palettes"])>=50 and name not in self.data["palettes"]: raise ValueError("Palette limit reached")
             if name in self.data["palettes"]: raise ValueError("Palette name already exists; choose a new versioned name")
-            self.data["palettes"][name]={"device_id":device_id,"rgb":rgb,"temperature":temperature,"temperature_entity":source,"temperature_kind":kind,"mode":mode,"signature":signature,"chart_id":chart_id}; await self.store.async_save(self.data)
+            self.data["palettes"][name]={"device_id":device_id,"rgb":rgb,"temperature":temperature,"temperature_entity":source,"temperature_kind":kind,"mode":mode,"signature":signature,"chart_id":chart_id,**({"correction":corrected} if corrected is not None else {})}; await self.store.async_save(self.data)
 
     async def set_colour24_profile(self,device_id,readback):
         e=self.entry(device_id)
@@ -342,6 +348,33 @@ class Studio:
                 raise ValueError("Incomplete Colour24 configuration. Import this display's diagnostic JSON in the panel; no frames sent.") from None
             return imported_config(profile,cfg,firmware),"imported-readback"
 
+    async def recipe_profile(self,device_id,palette24="",temperature=None):
+        from .recipe24 import profile
+        cfg=self.entry(device_id).runtime_data.device_config
+        cfg,_=self.colour24_config(device_id,cfg)
+        s=Settings(mode="colour24",palette24=palette24)
+        _,p=self.palette_record(s,device_id,self.temperature_snapshot(device_id,temperature))
+        return await self.process(profile,cfg,p)
+
+    async def mixture_preview(self,device_id,palette24,pairs,temperature=None):
+        from .recipe24 import mixture_chart
+        from .pipeline import decode64
+        p=await self.recipe_profile(device_id,palette24,temperature)
+        data=await self.process(mixture_chart,pairs)
+        settings=Settings(mode="colour24",dither="none",engine="colour24-recipe",palette24=palette24,recipe_token=p["token"])
+        result=await self.preview(device_id,decode64(data),settings,temperature)
+        return {"image":data,"settings":asdict(settings),"profile":p,"preview":result["preview"],"frame_sha256":result["frame_sha256"],"pairs":pairs}
+
+    async def mixture_measurements(self,device_id,palette24,token,pairs,measured,temperature=None):
+        from .recipe24 import mixture_measurements
+        p=await self.recipe_profile(device_id,palette24,temperature)
+        if token!=p["token"]: raise ValueError("Calibration changed; do not evaluate against a different appearance palette")
+        return await self.process(mixture_measurements,p["palette"],pairs,measured)
+
+    async def comparison_metrics(self,reference,previews):
+        from .recipe24 import compare_previews
+        return await self.process(compare_previews,reference,previews)
+
     async def preview(self,device_id,data,s,temperature=None,score=False):
         if device_id is None or device_id == "":
             if s.mode != "full" or s.palette:
@@ -361,7 +394,7 @@ class Studio:
         return {**result,"profile":profile}
 
     async def compare(self,device_id,data,s,temperature=None):
-        if s.engine in ("native-png","colour24-chart"): raise ValueError("Prepared images do not need dithering comparisons")
+        if s.engine in ("native-png","colour24-chart","colour24-recipe"): raise ValueError("Prepared images do not need dithering comparisons")
         results=[]
         for name in ("floyd-steinberg","burkes","stucki","jarvis-judice-ninke"):
             result=await self.preview(device_id,data,replace(s,dither=name),temperature,score=True)
@@ -477,6 +510,7 @@ class Studio:
 
     async def send(self,device_id,data,s,temperature=None,temperature_entity=None,expected_frame=None,chart=False,external=None):
         if self.closed: raise RuntimeError("Studio is unloading")
+        if s.engine=="colour24-recipe" and expected_frame is None: raise ValueError("Render and validate the Colour24 recipe before sending")
         if expected_frame is not None and (not isinstance(expected_frame,str) or len(expected_frame)!=64 or any(c not in "0123456789abcdef" for c in expected_frame)):
             raise ValueError("Invalid preview frame hash")
         e=self.entry(device_id); runtime=e.runtime_data
@@ -558,6 +592,8 @@ class Studio:
                             rec["colour24_effective_config"]=diagnostic_snapshot(cfg)
                             rec["colour24_profile_firmware"]=dict(self.data["colour24_profiles"][device_id]["firmware"])
                 result,prepared=await self.process(prepare,data,cfg,s,p)
+                if s.engine=="colour24-recipe" and external is not None and (external[1].get("palette")!=result.get("recipe_palette") or external[1].get("recipe_token")!=s.recipe_token):
+                    raise ValueError("EPDOptimize provenance differs from current Colour24 calibration")
                 rec.update(result)
                 if external_original is not None:
                     rec.update(original=external_original,original_mime="image/jpeg",preview=external_preview,preview_model="epdoptimize-frozen-palette")

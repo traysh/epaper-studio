@@ -697,3 +697,48 @@ def test_external_render_send_keeps_original_and_exact_replay(adapter,monkeypatc
 def test_epd_summary_excludes_source_and_detailed_options(adapter):
     h={'id':'h','source':{'sha256':'a','size':1},'external_source':{'sha256':'b','size':2},'external_render':{'version':'1.4.2','settings':{'preset':'balanced','fit':'cover'},'effective_options':{'long':'secret'},'palette':[1,2,3]},'preview':'ignored'}
     assert adapter.Studio.history_summary(h)=={'id':'h','external_render':{'version':'1.4.2','settings':{'preset':'balanced'}}}
+
+
+def test_colour24_epd_recipe_actual_prepare_send_replay_and_refusal(adapter,monkeypatch):
+    """Use actual recipe preparation and a wire-packing double; no BLE hardware."""
+    from test_recipe24 import cfg,marker,png,recipe_settings,encoder_double
+    from studio_under_test.recipe24 import profile
+    from studio_under_test.external import parse_external
+    from contextlib import asynccontextmanager
+    import base64,copy
+    async def run():
+        live=cfg();studio,entries,_=discovery_fixture(adapter,monkeypatch,[live]);entry=entries[0];entry.unique_id='address';entry.data={}
+        p=await studio.recipe_profile('d0');assert p==profile(live)
+        s=recipe_settings(p);data=png(marker());encoder_double(monkeypatch)
+        actual=await studio.preview('d0',data,s);expected=actual['frame_sha256'];sent=[]
+        source=swatches(800,480);meta={'version':'1.4.2','settings':dict(palette='colour24:',preset='balanced',algorithm='preset',matching='preset',fit='cover',rotation=0,engine='auto',serpentine=True,refine=False),'palette':p['palette'],'effective_options':{},'width':800,'height':480,'recipe_token':p['token']}
+        x={'source':base64.b64encode(source).decode(),'metadata':meta};ext=parse_external(x,s,expected)
+        @asynccontextmanager
+        async def transaction():yield
+        legacy=types.SimpleNamespace(_transaction=transaction,_uploader=types.SimpleNamespace(supports_compression=True),_channel=object())
+        @asynccontextmanager
+        async def connect(**kw):yield types.SimpleNamespace(config=types.SimpleNamespace(cached=live),legacy=legacy)
+        od=types.ModuleType('opendisplay');od.__version__='8.3.1';od.connect=connect;od.RefreshMode=types.SimpleNamespace(FULL=object());monkeypatch.setitem(sys.modules,'opendisplay',od)
+        encoding=types.ModuleType('opendisplay.encoding');encoding.FIRMWARE_ZLIB_WINDOW_BITS=9
+        def fail_compress(*a,**kw):raise AssertionError('No inline frames before firmware START confirmation')
+        encoding.compress_image_data=fail_compress;monkeypatch.setitem(sys.modules,'opendisplay.encoding',encoding)
+        drive=types.ModuleType('opendisplay.device.drive_write')
+        async def write(uploader,channel,mode,data,*,stream,refresh,progress_callback):
+            import hashlib
+            assert stream is None and (mode.mode_index,mode.passes)==(9,3) and len(data)==576000
+            assert hashlib.sha256(data).hexdigest()==expected;sent.append(data);return 27
+        drive.drive_write=write;monkeypatch.setitem(sys.modules,'opendisplay.device.drive_write',drive)
+        rec=await studio.send('d0',data,s,expected_frame=expected,external=ext)
+        assert len(sent)==1 and rec['reported_panel_temperature']==27 and rec['status']=='sent'
+        replay=await studio.reuse(rec['id']);assert replay['external']==x and base64.b64decode(replay['source'])==data
+        assert (await studio.preview('d0',base64.b64decode(replay['source']),Settings.parse(replay['settings'])))['frame_sha256']==expected
+        with pytest.raises(RuntimeError,match='differs from the preview'):await studio.send('d0',data,s,expected_frame='a'*64,external=ext)
+        with pytest.raises(ValueError,match='validate the Colour24'):await studio.send('d0',data,s,external=ext)
+        invalid=copy.deepcopy(x);invalid['metadata']['palette'][1]['color']='#123456'
+        with pytest.raises(RuntimeError,match='provenance differs'):await studio.send('d0',data,s,expected_frame=expected,external=parse_external(invalid,s,expected))
+        class DriveModeSubstitutedError(Exception):actual=0;temp_c=23
+        async def refuse(*a,**kw):raise DriveModeSubstitutedError()
+        drive.drive_write=refuse
+        with pytest.raises(RuntimeError,match='firmware selected mode 0 instead of colour24'):await studio.send('d0',data,s,expected_frame=expected,external=ext)
+        assert len(sent)==1 and entry.runtime_data.upload_task is None
+    asyncio.run(run())

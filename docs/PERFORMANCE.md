@@ -23,3 +23,14 @@ Last case: first new peak 110.9, last peak 111.5 (0.6 MiB high-water increase, n
 ## Quality
 
 The known-good native Floyd–Steinberg result remains the reference. Baseline controls preserved; early downsampling can alter large inputs. Small source pixels are tested unchanged. Compare scores are approximate ΔE76 on aligned 2 px blurred RGB previews (plus separate linear-luminance MAE); no claim of ΔE00 instrument accuracy, no automatic physical quality ranking. The pinned real-wheel test suite is mandatory in CI; the offline development sandbox lacks that wheel. Physical quality improvements and Colour24 chart/relative/custom paths require actual hardware acceptance. Do not replace native baseline based on simulation alone.
+
+## v0.2.1 browser-engine surrogate benchmark
+Linux Node v22.16.0, isolated `node --test --test-name-pattern=... tests/test_epd_engine.mjs` using original compiled distribution and CanvasLike test double, synthetic 800×480 image, `/usr/bin/time -f 'RSS KiB %M elapsed %e seconds'`. Includes test runner, module initialization and PNG encoding; not incremental HA or actual Chromium RSS. One run each; different matching options for refinement so no causal attribution to local search alone.
+
+| Pattern | Peak RSS KiB | elapsed s |
+|---|---:|---:|
+| `full 800x480 output` | 61296 | 1.04 |
+| `Colour24 compiled engine: floydSteinberg` | 57636 | 0.96 |
+| `Colour24 full resolution vector` (Lab + local search) | 102012 | 2.00 |
+
+Measured render logs: six-colour 807 ms, 24 + refinement 1836 ms. Full browser/HA/physical latency and memory pending. Four-path metrics are sequential and exact-sized PNGs limited to 2 MiB each; PNG payload size displayed separately from RAM. Mixture chart is diagnostic only.
