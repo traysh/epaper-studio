@@ -192,3 +192,78 @@ def test_thumbnail_batch_is_bounded_and_reads_only_cached_previews(tmp_path):
         assert (await p.thumbnails(g,0,1))[0]['image'] is None
         assert not studio.calls
     asyncio.run(run())
+
+
+def test_recipe_compact_subheadings_and_column_starts():
+    text='''# Leite condensado vegano
+## Ingredientes
+- 800 g Leite de soja sem açúcar
+- 220 g Açúcar refinado
+- 18 g Óleo de coco neutro
+### Seleção dos ingredientes
+Leite de soja sem açúcar, preferencialmente com aproximadamente 3,3% de proteínas e 1,8% de gordura.
+Óleo de coco refinado e desodorizado, sem sabor e aroma.
+Açúcar branco refinado, para a preparação.
+## Modo de preparo
+### 1. Misturar
+Misture os ingredientes.
+### 2. Cozinhar
+Cozinhe até atingir o ponto.
+'''
+    r=recipes.parse_recipe(text)
+    assert '### Seleção dos ingredientes' in r.ingredients
+    assert '### 1. Misturar' in r.steps
+    for large in (False,True):
+        layout=recipes.paginate(r,large)
+        seen=[]
+        for section,cols in layout:
+            for col in cols:
+                assert col and col[0].gap==0
+                assert all(line and not line.startswith('#') for line in col)
+                assert sum((37 if large else 27)+line.gap for line in col)<=285
+                seen.extend(str(line) for line in col if line.heading)
+        assert 'Seleção dos ingredientes' in ' '.join(seen)
+        assert '1. Misturar' in ' '.join(seen)
+        assert '2. Cozinhar' in ' '.join(seen)
+        for section,png in recipes.render(r,large):
+            im=Image.open(io.BytesIO(png)); assert set(im.crop((0,427,800,440)).getdata())=={recipes.WHITE}
+
+
+def test_column_packer_keeps_heading_with_body_and_no_top_gap():
+    L=recipes.LayoutLine
+    rows=[L('x') for _ in range(9)]+[L('Heading',True,7),L('body',False,6)]
+    cols=recipes.split_columns(rows,27,285)
+    assert len(cols)==2 and cols[1][0].heading and cols[1][0].gap==0
+    assert cols[1][1]=='body'
+
+
+def test_fast_mode_guard_real_capture_and_invalid_modes():
+    import json
+    from pathlib import Path
+    from test_colour24 import packet
+    data=json.loads((Path(__file__).parent/'fixtures/spectra6-panel35-fw340.json').read_text())
+    cfg=config(*(packet(int(p['type'],16),bytes.fromhex(p['hex'])) for p in data['display_packets']))
+    assert pages.fast_mode_eligible(cfg,31)
+    assert not pages.fast_mode_eligible(config(mode_packet()),27)
+    assert not pages.fast_mode_eligible(config(mode_packet(name=b'fast',passes=3)),27)
+    assert not pages.fast_mode_eligible(config(mode_packet(name=b'fast',passes=1)),31)
+    assert not pages.fast_mode_eligible(config(mode_packet(name=b'fast',passes=1)),None)
+    assert pages.fast_mode_eligible(config(mode_packet(name=b'fast',passes=1)),27)
+
+
+def test_fast_opt_in_only_text_with_periodic_full(tmp_path):
+    async def run():
+        studio=Studio(tmp_path);store=Store();p=pages.Pages(studio,store);await p.load()
+        async def send(dev,data,settings,**kw):
+            studio.calls.append(kw)
+            return {'status':'sent','refresh_requested':'fast' if kw['fast_refresh'] else 'full','timing':{'total_s':1.2}}
+        studio.send=send
+        r=await p.create_recipe('# Test\n## Ingredients\n- flour\n## Instructions\n'+'\n'.join(f'{i+1}. Mix and stir until all ingredients are incorporated, then let the mixture rest.' for i in range(50)))
+        assert len(p.collection(r)['pages'])>=6
+        await p.command('d','open',r,fast=True)
+        for _ in range(5): await p.command('d','next')
+        assert [c['fast_refresh'] for c in studio.calls]==[False,True,True,True,True,False]
+        assert p.data['sessions']['d']['last_timing']['total_s']==1.2
+        await p.command('d','resend');assert not studio.calls[-1]['fast_refresh']
+        await p.command('d','open',r);await p.command('d','next');assert not studio.calls[-1]['fast_refresh']
+    asyncio.run(run())

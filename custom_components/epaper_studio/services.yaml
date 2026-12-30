@@ -86,6 +86,11 @@ page_control:
           max: 300
           mode: box
           unit_of_measurement: s
+    fast:
+      description: Opt in to native FAST for subsequent recipe/document pages; full refresh first and periodically.
+      default: false
+      selector:
+        boolean:
 show_recipe:
   name: Show recipe
   description: Save, paginate and show a Markdown or structured JSON recipe without a browser. Use # Title, ## Ingredients and ## Instructions.

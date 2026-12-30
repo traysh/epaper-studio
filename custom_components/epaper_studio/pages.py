@@ -52,6 +52,21 @@ def plan_refresh(previous,current,*,same_identity=False,verified_transport=False
     return {'mode':'partial','changed':changed,'reason':'Eligible only on a verified etag-aware transport'}
 
 
+def fast_mode_eligible(config,temp):
+    """Require the actual single-pass six-ink fast mode; no LUT or raw writes."""
+    displays=getattr(config,'displays',None) or []
+    if not displays: return False
+    d=displays[0]
+    if getattr(d,'color_scheme',None) not in (4,8): return False
+    for body in bodies(config,0xae):
+        try: m=mode_header(body)
+        except ValueError: continue
+        if m.name!='fast' or m.instance_number!=getattr(d,'instance_number',0) or m.passes!=1 or m.color_scheme!=int(d.color_scheme): continue
+        if m.temp_policy==0 and m.temp_min_c==m.temp_max_c==0: return True
+        if type(temp) in (float,int) and m.temp_min_c<=temp<=m.temp_max_c: return True
+    return False
+
+
 def hardware_info(config,temp):
     modes=[]
     for body in bodies(config,0xae):
@@ -229,13 +244,15 @@ class Pages:
         recipe=parse_recipe(text) if text is not None else from_json(raw)
         async with self.lock:
             if len(self.data['collections'])>=100: raise ValueError('Collection limit reached')
+            start=time.monotonic()
             images=await self.studio.process(render,recipe,large,font_style)
+            render_seconds=round(time.monotonic()-start,3)
             if len(collect_records(self.data))+len(images)>LIMIT: raise ValueError('Page limit reached')
             pages=[]
             for i,(section,png) in enumerate(images):
                 ref=await self.studio.io(self.assets.put,png)
                 pages.append({'id':uuid.uuid4().hex,'label':f'{i+1} · {section}','section':section,'settings':NATIVE.copy(),'source':ref,'preview':ref})
-            cid=uuid.uuid4().hex; new=copy.deepcopy(self.data); new['collections'][cid]={'id':cid,'name':recipe.title,'kind':'recipe','pages':pages,'recipe':asdict(recipe),'large':large,'font':font_style}; await self.commit(new); return cid
+            cid=uuid.uuid4().hex; new=copy.deepcopy(self.data); new['collections'][cid]={'id':cid,'name':recipe.title,'kind':'recipe','pages':pages,'recipe':asdict(recipe),'large':large,'font':font_style,'render_seconds':render_seconds}; await self.commit(new); return cid
 
     def _render_destination(self,kind,dev,slot):
         # Only action-owned collections can be replaced. A named slot is scoped
@@ -304,12 +321,14 @@ class Pages:
             name,lines=parse_document(text,title); kind='document'; fn=render_document; args=(name,lines,large,font_style)
         async with self.lock:
             cid=self._render_destination(kind,dev,slot)
+            start=time.monotonic()
             images=await self.studio.process(fn,*args)
+            render_seconds=round(time.monotonic()-start,3)
             pages=[]
             for i,(section,png) in enumerate(images):
                 ref=await self.studio.io(self.assets.put,png)
                 pages.append({'id':uuid.uuid4().hex,'label':f'{i+1} · {section}','section':section,'settings':NATIVE.copy(),'source':ref,'preview':ref,'device_id':dev})
-            record={'id':cid,'name':name,'kind':kind,'pages':pages,'large':large,'font':font_style,'render_device':dev,'render_slot':slot,'rendered_at':datetime.now(timezone.utc).isoformat()}
+            record={'id':cid,'name':name,'kind':kind,'pages':pages,'large':large,'font':font_style,'render_seconds':render_seconds,'render_device':dev,'render_slot':slot,'rendered_at':datetime.now(timezone.utc).isoformat()}
             if recipe: record['recipe']=asdict(parsed)
             else: record['document']=text
             await self.commit(self._replace_render(cid,record))
@@ -378,16 +397,17 @@ class Pages:
                 new['collections'][cid].pop('render_slot',None)
             await self.commit(new)
 
-    async def command(self,dev,action,cid=None,index=0,interval=300,shuffle=False,wait_seconds=0):
+    async def command(self,dev,action,cid=None,index=0,interval=300,shuffle=False,wait_seconds=0,fast=False):
         if self.closed or self.lock.locked() or self.studio.bulk_busy or self.studio.jobs or self.studio.request_tasks: raise RuntimeError('Another image/page operation is active')
         self.studio.entry(dev)
         if type(wait_seconds) is not int or not 0<=wait_seconds<=300: raise ValueError('Thermal wait must be 0–300 seconds')
+        if type(fast) is not bool: raise ValueError('Fast refresh must be boolean')
         async with self.lock:
             self.studio.bulk_busy=True
-            try: return await self._command(dev,action,cid,index,interval,shuffle,wait_seconds)
+            try: return await self._command(dev,action,cid,index,interval,shuffle,wait_seconds,fast)
             finally: self.studio.bulk_busy=False
 
-    async def _command(self,dev,action,cid,index,interval,shuffle,wait_seconds):
+    async def _command(self,dev,action,cid,index,interval,shuffle,wait_seconds,fast=False):
         new=copy.deepcopy(self.data); old=new['sessions'].get(dev); s=old
         if action=='stop':
             new['sessions'].pop(dev,None); await self.commit(new); self.due.pop(dev,None); return
@@ -399,7 +419,7 @@ class Pages:
             ret=None
             if c['kind'] in ('recipe','document') and old:
                 ret=old.get('return') if self.collection(old['collection'])['kind'] in ('recipe','document') else {**old,'playing':False,'return':None}
-            s={'collection':cid,'index':index,'playing':action=='start','interval':interval,'shuffle':shuffle,'return':ret,'confirmed':False}
+            s={'collection':cid,'index':index,'playing':action=='start','interval':interval,'shuffle':shuffle,'return':ret,'confirmed':False,'fast':fast and c['kind'] in ('recipe','document'),'fast_count':0}
         else:
             if old is None: raise ValueError('Open a collection first')
             c=self.collection(old['collection']); n=len(c['pages']); s=copy.deepcopy(old)
@@ -447,14 +467,22 @@ class Pages:
         if p.get('external_source'): external=(await self.studio.io(self.assets.read,p['external_source']),p['external_render'])
         # Failed or interrupted writes never advance the confirmed page. Do not retry automatically.
         try:
-            result=await self.studio.send(dev,data,Settings.parse(p['settings']),expected_frame=p.get('frame_sha256'),external=external,frozen_palette=p.get('palette_snapshot'),freeze_palette=True,page_managed=True)
+            # Native FAST is opt-in for text only. Start from full, and periodically
+            # refresh fully; never reuse HOLD codes or claim partial update.
+            use_fast=bool(s.get('fast') and c['kind'] in ('recipe','document') and old and old.get('confirmed') and old.get('collection')==s['collection'] and old.get('fast_count',0)<4 and action in ('next','previous','center'))
+            result=await self.studio.send(dev,data,Settings.parse(p['settings']),expected_frame=p.get('frame_sha256'),external=external,frozen_palette=p.get('palette_snapshot'),freeze_palette=True,page_managed=True,fast_refresh=use_fast)
             if result.get('status')!='sent': raise RuntimeError('Page not confirmed')
         except BaseException:
             if old:
                 # Record uncertainty in memory immediately; persist pause on normal failures.
                 self.data['sessions'][dev]['confirmed']=False; self.data['sessions'][dev]['playing']=False
             raise
-        s['confirmed']=True; new['sessions'][dev]=s
+        s['confirmed']=True
+        s['fast_count']=old.get('fast_count',0)+1 if old and result.get('refresh_requested')=='fast' else 0
+        s['last_timing']=result.get('timing',{})
+        s['last_refresh']=result.get('refresh_requested','full')
+        s['last_refresh_fallback']=result.get('refresh_fallback')
+        new['sessions'][dev]=s
         try: await self.commit(new)
         except BaseException:
             if dev in self.data['sessions']: self.data['sessions'][dev].update(playing=False,confirmed=False)

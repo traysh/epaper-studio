@@ -7,6 +7,8 @@ from importlib.metadata import version
 import uuid
 import logging
 import math
+import inspect
+import time
 from homeassistant.components.bluetooth import async_ble_device_from_address
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
@@ -508,8 +510,9 @@ class Studio:
         detail=await self.history_detail(receipt["history_id"],("preview",))
         return {"preview":detail.get("preview")}
 
-    async def send(self,device_id,data,s,temperature=None,temperature_entity=None,expected_frame=None,chart=False,external=None,frozen_palette=None,freeze_palette=False,page_managed=False):
+    async def send(self,device_id,data,s,temperature=None,temperature_entity=None,expected_frame=None,chart=False,external=None,frozen_palette=None,freeze_palette=False,page_managed=False,fast_refresh=False):
         if self.closed: raise RuntimeError("Studio is unloading")
+        if type(fast_refresh) is not bool or (fast_refresh and (not page_managed or s.engine!="native-png" or s.mode!="full")): raise ValueError("Fast refresh is only for managed native text pages")
         if s.engine=="colour24-recipe" and expected_frame is None: raise ValueError("Render and validate the Colour24 recipe before sending")
         if expected_frame is not None and (not isinstance(expected_frame,str) or len(expected_frame)!=64 or any(c not in "0123456789abcdef" for c in expected_frame)):
             raise ValueError("Invalid preview frame hash")
@@ -535,7 +538,7 @@ class Studio:
             palette_name,palette_rec=self.palette_record(s,device_id,snapshot) if s.palette or s.palette24 else (None,None)
             p=(palette_rec if s.mode=="colour24" else palette_rec["rgb"]) if palette_rec else self.palette(s,device_id)
         # No await between checking and reserving. Native uploads can cancel our child task.
-        task=asyncio.create_task(self._send(e,device_id,data,s,p,temperature,source,snapshot,palette_name,palette_rec,expected_frame,chart,external))
+        task=asyncio.create_task(self._send(e,device_id,data,s,p,temperature,source,snapshot,palette_name,palette_rec,expected_frame,chart,external,fast_refresh))
         self.tasks.add(task)
         runtime.upload_task=task; self.jobs[device_id]={"state":"preparing","done":0,"total":0}
         if not page_managed and getattr(self,"pages",None) is not None:
@@ -550,11 +553,12 @@ class Studio:
             self.jobs.pop(device_id,None)
             self.tasks.discard(task)
 
-    async def _send(self,e,device_id,data,s,p,temperature,temperature_entity=None,snapshot=None,palette_name=None,palette_rec=None,expected_frame=None,chart=False,external=None):
+    async def _send(self,e,device_id,data,s,p,temperature,temperature_entity=None,snapshot=None,palette_name=None,palette_rec=None,expected_frame=None,chart=False,external=None,fast_refresh=False):
         import opendisplay as od
         from .pipeline import checked_kwargs, LegacyDriveFrames
         rec={"id":uuid.uuid4().hex,"device_id":device_id,"at":datetime.now(timezone.utc).isoformat(),"settings":asdict(s),"temperature":temperature,"temperature_entity":temperature_entity,"library":version("py-opendisplay"),"studio_version":VERSION,"status":"failed","source":data,"palette_rgb":p.get("rgb") if isinstance(p,dict) else p,"palette_snapshot":palette_rec,"resolved_palette":palette_name,"calibration_chart":bool(chart)}
         rec.update(snapshot or {})
+        started=time.monotonic(); timing={}; rec["timing"]=timing; rec["refresh_requested"]="full"
         try:
             external_original=None
             if external is not None:
@@ -567,7 +571,10 @@ class Studio:
             raw=e.data.get("encryption_key")
             if raw is not None and (not isinstance(raw,str) or len(raw)!=32): raise RuntimeError("Invalid native encryption key; reauthenticate OpenDisplay")
             key=bytes.fromhex(raw) if raw is not None else None
+            connect_started=time.monotonic()
             async with od.connect(address=address,ble_device=ble,encryption_key=key,rotate_legacy_key=False) as dev:
+                timing["connect_s"]=round(time.monotonic()-connect_started,3)
+                prepare_started=time.monotonic()
                 cfg=dev.config.cached
                 if not cfg or not cfg.displays: raise RuntimeError("Device has no display configuration")
                 if s.mode == "colour24":
@@ -615,8 +622,12 @@ class Studio:
                         cached=await self.io(native_cache,prepared,cfg)
                         if cached: rec["page_source"]=cached
                     except Exception: _LOGGER.debug("Native page cache unavailable",exc_info=True)
+                timing["prepare_s"]=round(time.monotonic()-prepare_started,3)
                 self.jobs[device_id]["state"]="sending"
+                upload_started=time.monotonic()
                 def progress(done,total):
+                    if total and done>=total:
+                        timing["transfer_callback_s"]=round(time.monotonic()-upload_started,3)
                     job=self.jobs.get(device_id)
                     if job: job.update(done=done,total=total)
                 if s.mode=="colour24":
@@ -641,7 +652,17 @@ class Studio:
                 else:
                     fn=getattr(dev.legacy,"upload_prepared_image",None)
                     if fn is None: raise RuntimeError("Installed library lacks prepared-image upload; not sending a second-dithered preview")
-                    await fn(prepared,**checked_kwargs(fn,{"progress_callback":progress}))
+                    kwargs={"progress_callback":progress}
+                    if fast_refresh:
+                        from .pages import fast_mode_eligible
+                        if fast_mode_eligible(cfg,(snapshot or {}).get("device_temperature")) and "refresh_mode" in inspect.signature(fn).parameters and hasattr(od,"RefreshMode") and hasattr(od.RefreshMode,"FAST"):
+                            kwargs["refresh_mode"]=od.RefreshMode.FAST
+                            rec["refresh_requested"]="fast"
+                        else: rec["refresh_fallback"]="Fast mode not verified in live configuration or library"
+                    await fn(prepared,**checked_kwargs(fn,kwargs))
+                timing["upload_and_refresh_s"]=round(time.monotonic()-upload_started,3)
+                if "transfer_callback_s" in timing:
+                    timing["after_transfer_callback_s"]=round(max(0,timing["upload_and_refresh_s"]-timing["transfer_callback_s"]),3)
                 rec["status"]="sent"
         except asyncio.CancelledError:
             rec["status"]="interrupted"; rec["error"]="Upload cancelled; physical state unknown"
@@ -675,11 +696,14 @@ class Studio:
                 except Exception as storage_err:
                     _LOGGER.error("Could not save failed experiment: %s",type(storage_err).__name__)
                 raise RuntimeError(rec["error"]) from None
+        timing["before_history_s"]=round(time.monotonic()-started,3)
         try:
             await self.record(rec)
         except Exception as err:
             _LOGGER.error("Image sent but experiment storage failed: %s",type(err).__name__)
             rec["warning"]=(rec.get("warning","")+"; saving experiment history failed").lstrip("; ")
+        timing["total_s"]=round(time.monotonic()-started,3)
+        _LOGGER.info("Studio upload timing (%s): %s",rec["refresh_requested"],timing)
         return {k:v for k,v in rec.items() if k not in ("source","external_source","page_source")}
 
     async def close(self):

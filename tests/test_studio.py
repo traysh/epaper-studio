@@ -755,3 +755,32 @@ def test_manual_send_invalidates_managed_session_only(adapter,monkeypatch):
         await studio.send('d',b'data',Settings(),page_managed=True);assert not invalidated
         await studio.send('d',b'data',Settings());assert invalidated==['d']
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('eligible',[True,False])
+def test_fast_refresh_native_api_and_timing(adapter,monkeypatch,eligible):
+    from test_colour24 import config,mode_packet
+    async def run():
+        studio=adapter.Studio(Hass());runtime=types.SimpleNamespace(upload_task=None)
+        cfg=config(mode_packet(name=b'fast' if eligible else b'full',passes=1))
+        studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime,unique_id='address',data={})
+        studio.palette=lambda *a:None
+        studio.temperature_snapshot=lambda *a,**kw:{'device_temperature':27,'device_temperature_entity':'sensor.test'}
+        payload=object();sent=[]
+        refresh=Enum('RefreshMode',{'FULL':0,'FAST':1})
+        async def send(frame,progress_callback,refresh_mode=refresh.FULL):
+            sent.append((frame,refresh_mode));progress_callback(10,10)
+        class Connection:
+            async def __aenter__(self):return types.SimpleNamespace(config=types.SimpleNamespace(cached=cfg),legacy=types.SimpleNamespace(upload_prepared_image=send))
+            async def __aexit__(self,*a):pass
+        od=types.ModuleType('opendisplay');od.connect=lambda **kw:Connection();od.RefreshMode=refresh
+        monkeypatch.setitem(sys.modules,'opendisplay',od)
+        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'YWJj','sha256':'hash'},payload))
+        s=Settings(engine='native-png',dither='none')
+        result=await studio.send('d',b'data',s,page_managed=True,fast_refresh=True)
+        assert sent==[(payload,refresh.FAST if eligible else refresh.FULL)]
+        assert result['refresh_requested']==('fast' if eligible else 'full')
+        assert result['timing']['total_s']>=0
+        assert 'after_transfer_callback_s' in result['timing']
+        with pytest.raises(ValueError,match='managed native text'):await studio.send('d',b'data',Settings(),fast_refresh=True)
+    asyncio.run(run())

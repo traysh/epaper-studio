@@ -37,7 +37,7 @@ def parse_recipe(text):
         if heading in ('equipamentos','equipment','utensílios'):
             section=meta; meta.append(line.lstrip('#').strip()); table=None; continue
         if line.startswith('#') and re.match(r'^\d+[.)]\s+',heading):
-            section=steps; line=line.lstrip('#').strip()
+            section=steps; line='### '+line.lstrip('#').strip()
         if line.startswith('|') and line.endswith('|'):
             cells=[x.strip() for x in line.strip('|').split('|')]
             if all(re.fullmatch(r':?-{3,}:?',x) for x in cells): continue
@@ -152,8 +152,14 @@ def font_runs(f,text):
     return runs
 
 
-def text_length(f,text):
+@lru_cache(maxsize=2048)
+def _short_length(f,text):
     return sum(face.getlength(run) for face,run in font_runs(f,text))
+
+
+def text_length(f,text):
+    # Cache bounded strings only; repeated measurements dominate wrapping.
+    return _short_length(f,text) if len(text)<=160 else sum(face.getlength(run) for face,run in font_runs(f,text))
 
 
 def draw_text(d,xy,text,*,font,fill,anchor=None):
@@ -192,27 +198,75 @@ def wrap(text,f,width):
     return lines
 
 
+class LayoutLine(str):
+    """String-compatible line with typographic spacing, never blank filler."""
+    def __new__(cls,text,heading=False,gap=0):
+        obj=super().__new__(cls,text); obj.heading=heading; obj.gap=gap; return obj
+
+
+def heading_text(text):
+    match=re.match(r'^#{2,6}\s+(.+)$',text)
+    return match.group(1).strip() if match else None
+
+
+def layout_rows(items,width,large=False,font_style='classic',numbered=False,document=False):
+    body=font(29 if large else 22,style=font_style)
+    bold=font(29 if large else 22,True,style=font_style)
+    rows=[]; number=0; explicit_section=False; pending_gap=0
+    for item in items:
+        item=normalize(item).strip()
+        if not item:
+            if document: pending_gap=5
+            continue
+        head=heading_text(item)
+        if head is not None:
+            if numbered and re.match(r'^\d+[.)]\s+',head): explicit_section=True
+            text=head
+        else:
+            if numbered and not explicit_section:
+                number+=1; text=f'{number}. {item}'
+            else: text=item
+        gap=(7 if head is not None else (pending_gap if document else 6)) if rows else 0
+        for i,line in enumerate(wrap(text,bold if head is not None else body,width)):
+            rows.append(LayoutLine(line,head is not None,gap if i==0 else 0))
+        pending_gap=0
+    return rows
+
+
+def split_columns(rows,row,budget):
+    """Pack by height, suppress first-line gap and avoid orphan headings."""
+    columns=[]; i=0
+    while i<len(rows):
+        col=[]; used=0
+        while i<len(rows):
+            line=rows[i]; gap=line.gap if col else 0
+            # Keep a complete heading with the following line when possible.
+            if line.heading and col and (i==0 or not rows[i-1].heading or line.gap):
+                j=i+1
+                while j<len(rows) and rows[j].heading and not rows[j].gap: j+=1
+                required=gap+(j-i)*row
+                if j<len(rows): required+=rows[j].gap+row
+                if required<=budget and used+required>budget: break
+            if col and used+gap+row>budget: break
+            col.append(LayoutLine(str(line),line.heading,gap)); used+=gap+row; i+=1
+        columns.append(col)
+    return columns
+
+
 def paginate(recipe,large=False,font_style="classic"):
-    """Each entry is a (section, columns) tuple; long steps continue, numbered."""
     recipe=recipe_nfc(recipe)
-    f=font(29 if large else 22,style=font_style); row=39 if large else 29
-    maxlines=7 if large else 10
+    row=37 if large else 27; budget=285
     def entries(items,width,numbered=False):
-        out=[]
-        for i,item in enumerate(items):
-            text=f'{i+1}. {item}' if numbered else item
-            out.extend(wrap(text,f,width)); out.append('')
-        return out[:-1]
+        return split_columns(layout_rows(items,width,large,font_style,numbered),row,budget)
     left=entries(recipe.ingredients,260); right=entries(recipe.steps,435,True)
-    if not large and len(left)<=maxlines and len(right)<=maxlines:
-        return [('both',[left,right])]
+    if not large and len(left)==1 and len(right)==1:
+        return [('both',[left[0],right[0]])]
     pages=[]
     for section,items,numbered in [('ingredients',recipe.ingredients,False),('steps',recipe.steps,True)]:
         cols=1 if large else 2; width=740 if large else 355
-        rows=entries(items,width,numbered)
-        while rows:
-            chunk=rows[:maxlines*cols]; rows=rows[maxlines*cols:]
-            pages.append((section,[chunk[i*maxlines:(i+1)*maxlines] for i in range(cols)]))
+        columns=entries(items,width,numbered)
+        for i in range(0,len(columns),cols):
+            pages.append((section,columns[i:i+cols]))
             if len(pages)>MAX_PAGES: raise ValueError('Recipe exceeds 40 pages; split into separate recipes')
     return pages
 
@@ -221,7 +275,7 @@ def render(recipe,large=False,font_style="classic"):
     recipe=recipe_nfc(recipe)
     pages=paginate(recipe,large,font_style); output=[]
     def face(size,bold=False,serif=False): return font(size,bold,serif,font_style)
-    titlefont=face(38,True,True); small=face(16,True); body=face(29 if large else 22); row=39 if large else 29
+    titlefont=face(38,True,True); small=face(16,True); body=face(29 if large else 22); row=37 if large else 27
     titles=wrap(recipe.title,titlefont,748)
     if len(titles)>2: raise ValueError('Title needs more than two lines; shorten it')
     # Two-line title uses a smaller, still legible header (not body text).
@@ -247,8 +301,13 @@ def render(recipe,large=False,font_style="classic"):
         if divider: d.line((divider,117,divider,425),fill=BLACK,width=1)
         for x,head,lines in zip(xs,headers,cols):
             draw_text(d,(x,112),head,font=small,fill=RED)
+            y=141
             for j,line in enumerate(lines):
-                y=141+j*(29 if section=='notes' else row)
+                y+=getattr(line,'gap',0) if j else 0
+                draw_y=y
+                y+=29 if section=='notes' else row
+                if getattr(line,'heading',False):
+                    draw_text(d,(x,draw_y),line,font=face(29 if large else 22,True),fill=RED); continue
                 f=face(17) if section=='notes' else body
                 ingredient=section=='ingredients' or (section=='both' and x==26)
                 match=re.match(r'^(\d+(?:[.,/–-]\d+)*(?:\s*(?:g|kg|ml|l|mg|tsp|tbsp))?)(\s+.*)$',line,re.I) if ingredient else None
@@ -257,8 +316,8 @@ def render(recipe,large=False,font_style="classic"):
                     span=text_length(bold,match[1])+text_length(f,match[2])
                     width=260 if section=='both' else 740 if large else 355
                     if span<=width:
-                        draw_text(d,(x,y),match[1],font=bold,fill=BLACK); draw_text(d,(x+text_length(bold,match[1]),y),match[2],font=f,fill=BLACK); continue
-                draw_text(d,(x,y),line,font=f,fill=BLACK)
+                        draw_text(d,(x,draw_y),match[1],font=bold,fill=BLACK); draw_text(d,(x+text_length(bold,match[1]),draw_y),match[2],font=f,fill=BLACK); continue
+                draw_text(d,(x,draw_y),line,font=f,fill=BLACK)
         d.line((26,440,774,440),fill=BLACK,width=1)
         if meta: draw_text(d,(26,449),meta[0],font=face(17),fill=BLACK)
         draw_text(d,(774,449),f'{i+1} / {len(pages)}',font=face(17),fill=BLACK,anchor='ra')

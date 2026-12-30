@@ -167,3 +167,14 @@ def test_last_render_metadata_survives_reload_without_images_in_state(tmp_path):
         restored=pages.Pages(s,s.pages.store);await restored.load();s.pages=restored
         assert status.device_snapshot(s,{'id':'d'})==snap
     asyncio.run(run())
+
+
+def test_document_compact_headings_and_no_leading_blank():
+    lines=['## Frutas','Maçãs','','','### Mercearia','Açúcar']+['']*4+['Mais texto']*30
+    for large in (False,True):
+        layout=documents.paginate_document(lines,large)
+        cols=[col for page in layout for col in page]
+        assert all(col and col[0][0].gap==0 for col in cols)
+        assert all(line and not line.startswith('#') for col in cols for line,_ in col)
+        assert [line for col in cols for line,head in col if head]==['Frutas','Mercearia']
+        assert all(sum((37 if large else 27)+line.gap for line,_ in col)<=307 for col in cols)

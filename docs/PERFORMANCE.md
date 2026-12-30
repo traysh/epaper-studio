@@ -34,3 +34,6 @@ Linux Node v22.16.0, isolated `node --test --test-name-pattern=... tests/test_ep
 | `Colour24 full resolution vector` (Lab + local search) | 102012 | 2.00 |
 
 Measured render logs: six-colour 807 ms, 24 + refinement 1836 ms. Full browser/HA/physical latency and memory pending. Four-path metrics are sequential and exact-sized PNGs limited to 2 MiB each; PNG payload size displayed separately from RAM. Mixture chart is diagnostic only.
+
+### v0.3.5 recipe layout (offline)
+Synthetic 15 ingredient lines and 20 steps, repeated Portuguese text, DejaVu, 800×480, same process environment, cold process per run. Previous renderer: 8 pages; 0.320/0.454/0.304 s. New renderer: 6 pages; 0.362/0.252/0.450 s. Fewer pages, not evidence of faster per-page physical refresh. No real Atkinson assets or hardware available here. Timings added to managed session and experiment records; total includes recording the experiment but excludes final collection-session persistence and UI thumbnails. Callback boundary is approximate; upload+refresh includes BLE transport and firmware acknowledgment. Run actual HA measurements before further transport changes.

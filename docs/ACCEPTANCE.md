@@ -106,3 +106,8 @@ Open Gallery on a fresh page before creating any album. Verify Create album and 
 Prepare official assets with `python tools/prepare_fonts.py` before release; `REQUIRE_FONTS=1 python -m pytest -q tests/test_fonts.py` must pass. Compare both typefaces in normal and large layout, using Portuguese/Swedish accents, decomposed Unicode and `½ ¼ ¾ °C µg`. Verify page boundaries, contrast and absence of squares, then send both to the panel. Verify font selection is retained through the UI and action metadata. Existing stored pages must not change until explicitly regenerated. Run previous full regression suite.
 
 Font provisioning regression: install fontTools in the build environment; confirm any reported Atkinson coverage gap is covered by DejaVu, verify mixed glyph baseline and line wrapping, run `REQUIRE_FONTS=1 python -m pytest -q`, commit `coverage.json` with the original assets.
+
+### v0.3.5 recipe compact layout / latency
+- Regenerate the exact recipe that formerly showed page 2/10, using both installed fonts. Check the original content, accented letters, heading styling, no leading column filler, and legibility at distance. Compare page count. Review long titles, long paragraphs and large mode; ensure footer clearance.
+- Open recipe with fast disabled, navigate and record Last send timings (connection, prepare, upload+refresh, transfer callback/remaining). Compare against fast enabled; first page full, then next/previous, every fifth full. Inspect ghosting after each. Do not infer firmware mode solely from requested refresh. If unsatisfactory disable fast and resend. No automatic retries.
+- Original photos and Colour24 must remain unchanged. Preserve font binaries from locally tagged v0.3.4 when applying the single v0.3.5 source commit.
