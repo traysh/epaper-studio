@@ -2,7 +2,7 @@
 from __future__ import annotations
 import io
 from PIL import Image, ImageDraw
-from .recipes import W,H,MAX_PAGES,WHITE,BLACK,RED,font,wrap,_palette,normalize
+from .recipes import W,H,MAX_PAGES,WHITE,BLACK,RED,font,wrap,_palette,normalize,draw_text
 
 
 def parse_document(text, title=None):
@@ -53,14 +53,14 @@ def render_document(title,lines,large=False,font_style="classic"):
     for i,cols in enumerate(pages):
         im=Image.new('RGB',(W,H),WHITE); d=ImageDraw.Draw(im)
         if font_style=='atkinson': d.fontmode='1'
-        d.text((26,8),'DOCUMENT',font=small,fill=RED)
-        for n,t in enumerate(titles): d.text((26,26+n*30),t,font=titlefont,fill=BLACK)
+        draw_text(d,(26,8),'DOCUMENT',font=small,fill=RED)
+        for n,t in enumerate(titles): draw_text(d,(26,26+n*30),t,font=titlefont,fill=BLACK)
         d.line((26,97,774,97),fill=BLACK,width=2)
         if len(cols)==2: d.line((397,117,397,425),fill=BLACK)
         for col,x in zip(cols,(26,412)):
             for j,(line,head) in enumerate(col):
-                d.text((x,119+j*row),line,font=bold if head else body,fill=RED if head else BLACK)
+                draw_text(d,(x,119+j*row),line,font=bold if head else body,fill=RED if head else BLACK)
         d.line((26,440,774,440),fill=BLACK)
-        d.text((774,449),f'{i+1} / {len(pages)}',font=small,fill=BLACK,anchor='ra')
+        draw_text(d,(774,449),f'{i+1} / {len(pages)}',font=small,fill=BLACK,anchor='ra')
         buf=io.BytesIO(); im.quantize(palette=_palette(),dither=Image.Dither.NONE).convert('RGB').save(buf,format='PNG'); output.append(('text',buf.getvalue()))
     return output

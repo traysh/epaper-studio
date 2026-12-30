@@ -22,9 +22,11 @@ def style(request):
 @pytest.mark.parametrize('size,bold,serif',[(16,True,False),(22,False,False),(22,True,False),(29,False,False),(38,True,True)])
 def test_coverage(style,size,bold,serif):
     f=recipes.font(size,bold,serif,style)
-    missing=bytes(f.getmask('\u0378'))
     for c in SAMPLE:
-        if c!=' ': assert bytes(f.getmask(c))!=missing,c
+        if c!=' ':
+            runs=recipes.font_runs(f,c)
+            assert len(runs)==1 and recipes._has_glyph(runs[0][0],c),c
+            assert runs[0][1]==c
 
 @pytest.mark.parametrize('large',[False,True])
 def test_nfc_native_inks_and_bounds(style,large):
@@ -40,7 +42,7 @@ def test_nfc_native_inks_and_bounds(style,large):
     for section,cols in recipes.paginate(r,large,style):
         width=260 if section=='both' else 740 if large else 355
         f=recipes.font(29 if large else 22,style=style)
-        assert all(f.getlength(line)<=max(width,435 if section=='both' else width) for col in cols for line in col)
+        assert all(recipes.text_length(f,line)<=max(width,435 if section=='both' else width) for col in cols for line in col)
 
 
 def test_missing_font_never_falls_back(monkeypatch,tmp_path):
@@ -79,3 +81,39 @@ def test_atkinson_path_uses_medium_bold_and_serif(monkeypatch,tmp_path):
         recipes.font(22,style='atkinson');recipes.font(22,True,style='atkinson');recipes.font(38,True,True,'atkinson')
         assert calls==[('AtkinsonHyperlegibleNext.ttf',22),[500],('AtkinsonHyperlegibleNext.ttf',22),[700],('DejaVuSerif-Bold.ttf',38)]
     finally: recipes.font.cache_clear()
+
+
+def test_mixed_font_fallback_preserves_text_and_metrics(monkeypatch):
+    # Use real local DejaVu faces, force a missing symbol in the primary.
+    # This exercises the fallback independently of the Atkinson download.
+    primary=ImageFont.truetype('DejaVuSans.ttf',22)
+    fallback=ImageFont.truetype('DejaVuSans-Bold.ttf',22)
+    primary._studio_fallback=(22,False)
+    primary._studio_coverage=frozenset(map(ord,'10 g'))
+    monkeypatch.setattr(recipes,'font',lambda *a,**kw:fallback)
+    text='10 µg'
+    runs=recipes.font_runs(primary,text)
+    assert runs==[(primary,'10 '),(fallback,'µ'),(primary,'g')]
+    assert recipes.text_length(primary,text)==sum(f.getlength(s) for f,s in runs)
+    from PIL import ImageDraw
+    im=Image.new('RGB',(140,70),'white'); d=ImageDraw.Draw(im); d.fontmode='1'
+    recipes.draw_text(d,(10,10),text,font=primary,fill='black')
+    assert set(im.getdata())=={recipes.BLACK,recipes.WHITE}
+    expected=Image.new('RGB',im.size,'white'); ed=ImageDraw.Draw(expected); ed.fontmode='1'
+    x=10;y=10+primary.getmetrics()[0]
+    for face,run in runs:
+        ed.text((x,y),run,font=face,fill='black',anchor='ls');x+=face.getlength(run)
+    assert im.tobytes()==expected.tobytes()
+    assert ''.join(recipes.wrap(text,primary,100))==text
+    with pytest.raises(ValueError,match='U\\+0378'):
+        recipes.font_runs(primary,'\u0378')
+
+
+def test_mask_geometry_is_part_of_missing_glyph_check():
+    class Face:
+        def getmask(self,c):
+            class Mask:
+                size=(1,2) if c=='x' else (2,1)
+                def __bytes__(self): return b'\x00\xff'
+            return Mask()
+    assert recipes._has_glyph(Face(),'x')

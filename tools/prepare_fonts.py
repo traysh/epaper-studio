@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Provision official redistributable fonts at release build time, never in HA runtime.
-Run from any directory using Python 3 + Pillow. Commit resulting assets before tagging.
+Run from any directory using Python 3 + Pillow + fontTools. Commit resulting assets before tagging.
 """
 import io
 from pathlib import Path
 import hashlib
+import json
+from fontTools.ttLib import TTFont
 import tarfile
 import urllib.request
 import tempfile
@@ -34,15 +36,32 @@ def main():
             member=archive.getmember('dejavu-fonts-ttf-2.37/'+('ttf/' if name in FACES else '')+name)
             if not member.isfile() or member.size>2_000_000: raise ValueError('Unexpected archive member')
             files[name if name in FACES else 'DejaVu-LICENSE.txt']=archive.extractfile(member).read()
-    # Validate all binaries before changing the release tree.
+    # Use cmap membership, not raw mask bytes alone (different mask geometry
+    # can produce the same bytes). Check the rendered requested glyphs as well.
+    coverage={}
     for name in FACES+('AtkinsonHyperlegibleNext.ttf',):
-        f=ImageFont.truetype(io.BytesIO(files[name]),22)
-        if name.startswith('Atkinson'):
+        data=files[name]
+        with TTFont(io.BytesIO(data)) as tt:
+            cmap={cp for cp,glyph in tt.getBestCmap().items() if glyph!='.notdef'}
+        f=ImageFont.truetype(io.BytesIO(data),22)
+        atkinson=name.startswith('Atkinson')
+        if atkinson:
             if 'Atkinson Hyperlegible Next' not in f.getname()[0]: raise ValueError('Unexpected Atkinson family')
-            f.set_variation_by_axes([500]); f.set_variation_by_axes([700])
         elif 'DejaVu' not in f.getname()[0]: raise ValueError('Unexpected DejaVu family')
-        missing=bytes(f.getmask('\u0378'))
-        if any(bytes(f.getmask(c))==missing for c in CHECK if c!=' '): raise ValueError(f'Missing expected glyph in {name}')
+        missing=set()
+        for weight in ([500,700] if atkinson else [None]):
+            if weight is not None: f.set_variation_by_axes([weight])
+            def signature(c):
+                mask=f.getmask(c)
+                return mask.size,bytes(mask)
+            absent=signature('\u0378')
+            missing.update(ord(c) for c in CHECK if ord(c) not in cmap or signature(c)==absent)
+        if missing:
+            details=', '.join(f'U+{cp:04X} {chr(cp)!r}' for cp in sorted(missing))
+            if not atkinson: raise ValueError(f'Missing expected glyph in {name}: {details}')
+            print(f'{name}: fallback to DejaVu for {details}')
+        coverage[name]=sorted(cmap-missing)
+    files['coverage.json']=json.dumps(coverage,separators=(',',':')).encode('utf-8')
     DEST.mkdir(parents=True,exist_ok=True)
     for name,content in files.items():
         with tempfile.NamedTemporaryFile(dir=DEST,delete=False) as out:

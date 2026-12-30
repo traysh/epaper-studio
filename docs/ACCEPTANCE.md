@@ -104,3 +104,5 @@ Open Gallery on a fresh page before creating any album. Verify Create album and 
 
 ### v0.3.4 typography
 Prepare official assets with `python tools/prepare_fonts.py` before release; `REQUIRE_FONTS=1 python -m pytest -q tests/test_fonts.py` must pass. Compare both typefaces in normal and large layout, using Portuguese/Swedish accents, decomposed Unicode and `½ ¼ ¾ °C µg`. Verify page boundaries, contrast and absence of squares, then send both to the panel. Verify font selection is retained through the UI and action metadata. Existing stored pages must not change until explicitly regenerated. Run previous full regression suite.
+
+Font provisioning regression: install fontTools in the build environment; confirm any reported Atkinson coverage gap is covered by DejaVu, verify mixed glyph baseline and line wrapping, run `REQUIRE_FONTS=1 python -m pytest -q`, commit `coverage.json` with the original assets.

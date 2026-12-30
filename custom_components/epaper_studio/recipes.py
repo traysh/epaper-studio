@@ -2,6 +2,7 @@
 from dataclasses import dataclass, replace
 from fractions import Fraction
 import io
+import json
 import re
 import unicodedata
 from pathlib import Path
@@ -110,10 +111,64 @@ def font(size,bold=False,serif=False,style='classic'):
         f=ImageFont.truetype(str(path) if path.is_file() else name,size)
         if name=='AtkinsonHyperlegibleNext.ttf':
             f.set_variation_by_axes([700 if bold else 500])
+            f._studio_fallback=(size,bold)
+            coverage_path=FONT_DIR/'coverage.json'
+            if coverage_path.is_file():
+                f._studio_coverage=frozenset(json.loads(coverage_path.read_text(encoding='utf-8'))[name])
         return f
     except (OSError,ValueError) as err:
         raise ValueError(f'Font {name} unavailable or invalid; install the official font assets before publishing (tools/prepare_fonts.py)') from err
 
+
+
+def _glyph_signature(f,c):
+    mask=f.getmask(c)
+    return mask.size,bytes(mask)
+
+
+@lru_cache(maxsize=4096)
+def _has_glyph(f,c):
+    if c.isspace(): return True
+    coverage=getattr(f,'_studio_coverage',None)
+    if coverage is not None: return ord(c) in coverage
+    return _glyph_signature(f,c)!=_glyph_signature(f,'\u0378')
+
+
+def font_runs(f,text):
+    """Use DejaVu only for characters absent from the selected Atkinson face."""
+    spec=getattr(f,'_studio_fallback',None)
+    if spec is None or not text: return [(f,text)]
+    runs=[]; chars=[]; current=f
+    for c in text:
+        face=f
+        if not _has_glyph(f,c):
+            face=font(*spec,style='classic')
+            if not _has_glyph(face,c):
+                raise ValueError(f'Unsupported text character U+{ord(c):04X} {c!r}')
+        if face is not current and chars:
+            runs.append((current,''.join(chars))); chars=[]
+        current=face; chars.append(c)
+    if chars: runs.append((current,''.join(chars)))
+    return runs
+
+
+def text_length(f,text):
+    return sum(face.getlength(run) for face,run in font_runs(f,text))
+
+
+def draw_text(d,xy,text,*,font,fill,anchor=None):
+    runs=font_runs(font,text)
+    if len(runs)==1 and runs[0][0] is font:
+        d.text(xy,text,font=font,fill=fill,anchor=anchor)
+        return
+    # Align mixed faces on the same baseline, not on their ascender boxes.
+    x,y=xy
+    if anchor=='ra': x-=text_length(font,text)
+    elif anchor not in (None,'la'): raise ValueError('Unsupported mixed-font anchor')
+    y+=font.getmetrics()[0]
+    for face,run in runs:
+        d.text((x,y),run,font=face,fill=fill,anchor='ls')
+        x+=face.getlength(run)
 
 def recipe_nfc(recipe):
     return replace(recipe,title=normalize(recipe.title),ingredients=tuple(map(normalize,recipe.ingredients)),steps=tuple(map(normalize,recipe.steps)),meta=normalize(recipe.meta))
@@ -123,15 +178,15 @@ def wrap(text,f,width):
     """Split long unbroken words too; never truncate content."""
     lines=[]; line=''
     for word in text.split():
-        if f.getlength(word)>width:
+        if text_length(f,word)>width:
             if line: lines.append(line); line=''
             chunk=''
             for char in word:
-                if chunk and f.getlength(chunk+char)>width: lines.append(chunk); chunk=''
+                if chunk and text_length(f,chunk+char)>width: lines.append(chunk); chunk=''
                 chunk+=char
             line=chunk; continue
         candidate=(line+' '+word).strip()
-        if line and f.getlength(candidate)>width: lines.append(line); line=word
+        if line and text_length(f,candidate)>width: lines.append(line); line=word
         else: line=candidate
     if line: lines.append(line)
     return lines
@@ -183,15 +238,15 @@ def render(recipe,large=False,font_style="classic"):
     for i,(section,cols) in enumerate(pages):
         im=Image.new('RGB',(W,H),WHITE); d=ImageDraw.Draw(im)
         if font_style=='atkinson': d.fontmode='1'
-        d.text((26,8),labels['both'],font=small,fill=RED)
-        for n,t in enumerate(titles): d.text((26,26+n*30),t,font=titlefont,fill=BLACK)
+        draw_text(d,(26,8),labels['both'],font=small,fill=RED)
+        for n,t in enumerate(titles): draw_text(d,(26,26+n*30),t,font=titlefont,fill=BLACK)
         d.line((26,97,774,97),fill=BLACK,width=2)
         if section=='both': xs=[26,332]; headers=[labels['ingredients'],labels['steps']]; divider=305
         elif len(cols)==2: xs=[26,412]; headers=[labels[section],labels[section]+' · CONT.']; divider=397
         else: xs=[26]; headers=[labels[section]]; divider=None
         if divider: d.line((divider,117,divider,425),fill=BLACK,width=1)
         for x,head,lines in zip(xs,headers,cols):
-            d.text((x,112),head,font=small,fill=RED)
+            draw_text(d,(x,112),head,font=small,fill=RED)
             for j,line in enumerate(lines):
                 y=141+j*(29 if section=='notes' else row)
                 f=face(17) if section=='notes' else body
@@ -199,14 +254,14 @@ def render(recipe,large=False,font_style="classic"):
                 match=re.match(r'^(\d+(?:[.,/–-]\d+)*(?:\s*(?:g|kg|ml|l|mg|tsp|tbsp))?)(\s+.*)$',line,re.I) if ingredient else None
                 if match:
                     bold=face(29 if large else 22,True)
-                    span=bold.getlength(match[1])+f.getlength(match[2])
+                    span=text_length(bold,match[1])+text_length(f,match[2])
                     width=260 if section=='both' else 740 if large else 355
                     if span<=width:
-                        d.text((x,y),match[1],font=bold,fill=BLACK); d.text((x+bold.getlength(match[1]),y),match[2],font=f,fill=BLACK); continue
-                d.text((x,y),line,font=f,fill=BLACK)
+                        draw_text(d,(x,y),match[1],font=bold,fill=BLACK); draw_text(d,(x+text_length(bold,match[1]),y),match[2],font=f,fill=BLACK); continue
+                draw_text(d,(x,y),line,font=f,fill=BLACK)
         d.line((26,440,774,440),fill=BLACK,width=1)
-        if meta: d.text((26,449),meta[0],font=face(17),fill=BLACK)
-        d.text((774,449),f'{i+1} / {len(pages)}',font=face(17),fill=BLACK,anchor='ra')
+        if meta: draw_text(d,(26,449),meta[0],font=face(17),fill=BLACK)
+        draw_text(d,(774,449),f'{i+1} / {len(pages)}',font=face(17),fill=BLACK,anchor='ra')
         # Binarize antialiased glyph coverage; only nominal native inks.
         im=im.quantize(palette=_palette(),dither=Image.Dither.NONE).convert('RGB')
         buf=io.BytesIO(); im.save(buf,format='PNG'); output.append((section,buf.getvalue()))
