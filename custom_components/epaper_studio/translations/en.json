@@ -1,1 +1,227 @@
-{"config":{"step":{"user":{"title":"ePaper Studio","description":"Add a local photo laboratory for your existing OpenDisplay devices."}},"abort":{"already_configured":"ePaper Studio is already configured."}}}
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "ePaper Studio",
+        "description": "Add a local photo laboratory for your existing OpenDisplay devices."
+      }
+    },
+    "abort": {
+      "already_configured": "ePaper Studio is already configured."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "session": {
+        "name": "Studio session"
+      },
+      "collection": {
+        "name": "Studio collection"
+      },
+      "page": {
+        "name": "Studio page"
+      },
+      "page_count": {
+        "name": "Studio page count"
+      },
+      "progress": {
+        "name": "Studio upload progress"
+      },
+      "last_attempt": {
+        "name": "Studio last upload attempt"
+      },
+      "last_result": {
+        "name": "Studio last upload result"
+      },
+      "last_render": {
+        "name": "Studio last render"
+      }
+    },
+    "binary_sensor": {
+      "busy": {
+        "name": "Studio busy"
+      },
+      "slideshow": {
+        "name": "Studio slideshow active"
+      },
+      "page_confirmed": {
+        "name": "Studio page upload confirmed"
+      },
+      "colour24_eligible": {
+        "name": "Studio Colour24 temperature eligible"
+      }
+    }
+  },
+  "services": {
+    "upload_image": {
+      "name": "Upload photograph",
+      "description": "Process a local media image with a Studio preset and send it to an existing OpenDisplay device.",
+      "fields": {
+        "device_id": {
+          "name": "OpenDisplay device"
+        },
+        "image": {
+          "name": "Image"
+        },
+        "preset": {
+          "name": "Preset"
+        },
+        "settings": {
+          "name": "Settings overrides"
+        },
+        "temperature": {
+          "name": "Ambient temperature (optional)"
+        },
+        "temperature_entity": {
+          "name": "Room temperature sensor (optional override)",
+          "description": "Read an explicit ambient sensor at upload time; device temperature is recorded separately. Do not combine with a manual temperature."
+        }
+      }
+    },
+    "page_control": {
+      "name": "Control gallery or recipe",
+      "description": "Open, start a slideshow, navigate, pause or exit a saved page collection. Requires the Home Assistant connection.",
+      "fields": {
+        "device_id": {
+          "name": "Device id"
+        },
+        "action": {
+          "name": "Action"
+        },
+        "collection": {
+          "name": "Collection",
+          "description": "Collection ID from the Gallery or Recipes panel (for open or start)."
+        },
+        "index": {
+          "name": "Index"
+        },
+        "interval": {
+          "name": "Interval"
+        },
+        "shuffle": {
+          "name": "Shuffle"
+        },
+        "wait_seconds": {
+          "name": "Wait seconds",
+          "description": "Optional wait for the advertised device temperature before a Colour24 send; firmware remains authoritative."
+        }
+      }
+    },
+    "show_recipe": {
+      "name": "Show recipe",
+      "description": "Save, paginate and show a Markdown or structured JSON recipe without a browser. Use",
+      "fields": {
+        "device_id": {
+          "name": "Device id"
+        },
+        "markdown": {
+          "name": "Markdown"
+        },
+        "recipe": {
+          "name": "Recipe",
+          "description": "Object with title, ingredients, steps, optional servings, target_servings and meta."
+        },
+        "large": {
+          "name": "Large"
+        }
+      }
+    },
+    "render_image": {
+      "name": "Render image",
+      "description": "Prepare a media image or camera snapshot for a display, save the verified rendering in the Studio library and optionally show it. Returns a collection ID if response data is requested. Server-side presets only; no browser is needed.",
+      "fields": {
+        "device_id": {
+          "name": "Device id"
+        },
+        "image": {
+          "name": "Image",
+          "description": "Home Assistant local media image. Provide either image or camera_entity."
+        },
+        "camera_entity": {
+          "name": "Camera entity",
+          "description": "Snapshot from an existing Home Assistant camera entity. Provide either camera_entity or image."
+        },
+        "title": {
+          "name": "Title"
+        },
+        "preset": {
+          "name": "Preset"
+        },
+        "settings": {
+          "name": "Settings",
+          "description": "Overrides to the selected server-side preset."
+        },
+        "slot": {
+          "name": "Slot",
+          "description": "Optional name for a reusable rendering slot scoped to the display and content type. Replaces only previous action-generated content in that slot."
+        },
+        "show": {
+          "name": "Show",
+          "description": "Send the saved rendering immediately. Otherwise no Bluetooth transmission occurs."
+        }
+      }
+    },
+    "render_recipe": {
+      "name": "Render recipe",
+      "description": "Render and paginate a Markdown or structured JSON recipe, save it and optionally show the first page. Returns a collection ID if requested.",
+      "fields": {
+        "device_id": {
+          "name": "Device id"
+        },
+        "markdown": {
+          "name": "Markdown",
+          "description": "Recipe with title, ingredients and preparation headings, in English or Portuguese."
+        },
+        "recipe": {
+          "name": "Recipe",
+          "description": "Structured recipe object with title, ingredients, steps and optional meta, servings, target_servings and language."
+        },
+        "large": {
+          "name": "Large"
+        },
+        "slot": {
+          "name": "Slot",
+          "description": "Optional reusable rendering slot. Replaces previous action-generated recipe in this slot for this display."
+        },
+        "show": {
+          "name": "Show"
+        }
+      }
+    },
+    "render_text": {
+      "name": "Render text",
+      "description": "Paginate a plain text or simple Markdown document, with a two-column layout or large reading mode. Saves it in Recipes and optionally shows the first page.",
+      "fields": {
+        "device_id": {
+          "name": "Device id"
+        },
+        "title": {
+          "name": "Title",
+          "description": "Optional title; otherwise the first Markdown H1 or Document is used."
+        },
+        "text": {
+          "name": "Text"
+        },
+        "large": {
+          "name": "Large"
+        },
+        "slot": {
+          "name": "Slot",
+          "description": "Optional reusable rendering slot, such as a shopping list or dashboard."
+        },
+        "show": {
+          "name": "Show"
+        }
+      }
+    },
+    "list_collections": {
+      "name": "List collections",
+      "description": "Return metadata and collection IDs for saved galleries, recipes and documents. No image content or Bluetooth traffic.",
+      "fields": {
+        "kind": {
+          "name": "Kind"
+        }
+      }
+    }
+  }
+}

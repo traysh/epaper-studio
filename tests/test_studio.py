@@ -742,3 +742,16 @@ def test_colour24_epd_recipe_actual_prepare_send_replay_and_refusal(adapter,monk
         with pytest.raises(RuntimeError,match='firmware selected mode 0 instead of colour24'):await studio.send('d0',data,s,expected_frame=expected,external=ext)
         assert len(sent)==1 and entry.runtime_data.upload_task is None
     asyncio.run(run())
+
+
+def test_manual_send_invalidates_managed_session_only(adapter,monkeypatch):
+    async def run():
+        studio=adapter.Studio(Hass());runtime=types.SimpleNamespace(upload_task=None)
+        studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime)
+        studio.palette=lambda *a:None
+        invalidated=[];studio.pages=types.SimpleNamespace(invalidate_external=invalidated.append)
+        async def fake(*args):return {'status':'sent'}
+        monkeypatch.setattr(studio,'_send',fake)
+        await studio.send('d',b'data',Settings(),page_managed=True);assert not invalidated
+        await studio.send('d',b'data',Settings());assert invalidated==['d']
+    asyncio.run(run())

@@ -147,3 +147,110 @@ Fixes first opening Gallery or Recipes without any selected collection or previe
 - Browser UI test executes the actual custom element with a mock HA WebSocket, including two themes and desktop/mobile viewport checks. It is separate from the original EPDOptimize/browser integration test.
 
 Validation for v0.3.2: 174 Python tests passed (9 real-library tests skipped), 84 JavaScript tests passed, and the real Chromium UI smoke test passed with mocked HA RPC. The separate HTTP-hosted EPD browser test remains blocked locally by `ERR_BLOCKED_BY_ADMINISTRATOR`; CI still runs it. No hardware validation claimed.
+
+## v0.3.3 — Home Assistant entities and server render actions
+
+Install/update through HACS and restart HA Core. Each loaded native OpenDisplay
+receives Studio sensors and binary sensors on the **existing device**. A shared
+coordinator samples cached state every five seconds; it does not open Bluetooth
+connections or transfer images. Native battery, button and temperature entities
+are not duplicated. Actual entity IDs are assigned by HA (and can be renamed).
+
+| Entity | Meaning |
+| --- | --- |
+| Studio session | `idle`, `gallery`, `recipe`, `document` (managed session, not on-glass readback) |
+| Studio collection | Collection title; `collection_id` attribute |
+| Studio page / Studio page count | One-based page and number of pages |
+| Studio upload progress | Percentage when transfer progress is reported; unknown otherwise |
+| Studio last upload attempt / result | Timestamp and result of latest retained Studio upload record; result includes mode and history ID |
+| Studio last render | Timestamp and ID/title/kind/page count of latest retained action-generated collection |
+| Studio busy | Studio exclusive operation or native device upload observed in cache; sampling may miss very short operations |
+| Studio slideshow active | Whether Studio intends to advance the current gallery |
+| Studio page upload confirmed | Last managed upload succeeded; not proof of actual content on glass. Direct Studio upload invalidates it. Native/external uploads may not be observed. |
+| Studio Colour24 temperature eligible | Advisory native device sensor inside the advertised window; unavailable without verified bounds or sensor. Firmware remains authoritative. |
+
+New actions are registered at integration setup and accept an explicit native
+OpenDisplay `device_id`. The render actions are admin-only (system automations
+also work) and support optional JSON response data. `show` defaults to `false`:
+rendering alone performs no display write. If `show: true`, the saved content is
+opened after persistence. On a send failure the error contains the saved
+collection ID; no automatic retransmission. All render actions use the existing
+private bounded binary page library and enforce its 500-page, 100-collection and
+256 MiB referenced-asset limits. No PNG or recipe body in the entity state or
+response. `slot` is an optional 1–64 character name scoped to device and kind;
+repeat renders atomically replace that action-owned collection, keeping its ID.
+Rendering into an active slot pauses its slideshow and invalidates confirmation;
+it does not change the glass until an explicit show. Manual gallery modifications
+detach the slot, so a recurring action cannot erase manually added photographs.
+
+```yaml
+action: epaper_studio.render_recipe
+data:
+  device_id: YOUR_OPENDISPLAY_DEVICE_ID
+  markdown: |
+    # Doce de coco
+    ## Ingredientes
+    - 350 g coco fresco
+    - 500 ml água
+    - 200 g açúcar
+    ## Modo de preparo
+    1. Bata o coco com a água.
+    2. Coe e cozinhe com o açúcar.
+  slot: kitchen
+  show: true
+```
+
+```yaml
+action: epaper_studio.render_text
+data:
+  device_id: YOUR_OPENDISPLAY_DEVICE_ID
+  title: Lista de compras
+  text: |
+    ## Frutas
+    - Limões
+    - Maçãs
+    ## Outros
+    - Farinha
+  slot: shopping
+  show: true
+```
+
+```yaml
+action: epaper_studio.render_image
+data:
+  device_id: YOUR_OPENDISPLAY_DEVICE_ID
+  camera_entity: camera.weather_wallpaper
+  title: Weather wallpaper
+  preset: baseline
+  settings:
+    fit: cover
+  slot: weather
+  show: true
+```
+
+Alternatively supply `image: {media_content_id: 'media-source://media_source/local/photo.jpg', media_content_type: 'image/jpeg'}` instead of `camera_entity`. Use only HA media sources and camera entities; no raw URL/path fetching. The snapshot is bounded to 5 MiB after acquisition. Server native presets, including `native_png` for already prepared nominal six-ink PNG, are supported; EPDOptimize rendering itself still needs a browser. When no exact native cache is available, the stored settings and palette snapshot are replayed and the frame hash must match before sending.
+
+Use a response variable to prepare content without showing it and later display:
+
+```yaml
+- action: epaper_studio.render_text
+  data:
+    device_id: YOUR_OPENDISPLAY_DEVICE_ID
+    text: 'Ready to cook'
+    title: Kitchen
+  response_variable: rendered
+- action: epaper_studio.page_control
+  data:
+    device_id: YOUR_OPENDISPLAY_DEVICE_ID
+    action: open
+    collection: '{{ rendered.collection_id }}'
+```
+
+`epaper_studio.list_collections` is a response-only action (optional kind filter:
+`gallery`, `recipe`, `document`). `upload_image`, `show_recipe` and `page_control`
+remain backward compatible. Rendered text uses two columns or large reading
+mode; it supports plain text, initial H1 and simple Markdown headings, not
+arbitrary HTML or full Markdown. Text documents appear with recipes; the center
+button returns to the first page. Existing recipe pagination stays unchanged.
+The Home Assistant action contract test runs separately under Python 3.14 and
+HA 2026.12.3 in CI. Physical testing remains necessary.

@@ -163,3 +163,12 @@ test('thumbnails have bounded pagination, preserve absolute page indices and han
  p.pageListOffset=12;await p.refreshThumbnails();p.render();assert.equal(calls.at(-1).offset,12);assert.match(p.shadowRoot.innerHTML,/data-pageopen="12"/);assert.doesNotMatch(p.shadowRoot.innerHTML,/data-pageopen="0"/);
  p.pageListOffset=24;p.rpc=async()=>{throw new Error('test failure')};await p.refreshThumbnails();p.render();assert.match(p.shadowRoot.innerHTML,/Thumbnails unavailable/);assert.match(p.shadowRoot.innerHTML,/data-pageopen="25"/);
 });
+
+test('action-rendered documents are visible in Recipes and use document navigation',()=>{
+  const p=panel();p.tab='recipes';p.pagesInfo={collections:[{id:'doc',kind:'document',name:'Shopping list',count:1,pages:[{id:'p',label:'1 · text',mode:'full'}]}],session:{collection:'doc',index:0,playing:false,confirmed:true}};
+  p.pageCollection='doc';assert.equal(p.pageSelection().id,'doc');p.render();assert.match(p.shadowRoot.innerHTML,/Show document/);assert.match(p.shadowRoot.innerHTML,/First page/);assert.doesNotMatch(p.shadowRoot.innerHTML,/Resume slideshow/);
+});
+
+test('refresh discards stale preview when recurring render replaces a slot',async()=>{
+  const p=panel();p.tab='recipes';p.pagePreview={collection:'doc',pageId:'old',image:'oldpng'};p.pageCollection='doc';p.refreshThumbnails=async()=>{};p.rpc=async()=>({collections:[{id:'doc',kind:'document',name:'Shopping list',count:1,pages:[{id:'new',label:'Text',mode:'full'}]}]});await p.refreshPages();assert.equal(p.pagePreview,null);
+});

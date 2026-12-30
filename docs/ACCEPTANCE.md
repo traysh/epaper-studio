@@ -81,3 +81,23 @@ Open Gallery on a fresh page before creating any album. Verify Create album and 
 - With >12 pages, browse batches and show correct absolute page index. Missing thumbnail must leave preview/show available.
 - Save Markdown/JSON recipe, show from collection header, navigate with physical buttons, exit to previous gallery. Verify preserved two-column recipe display.
 - Check dark/light HA themes and narrow mobile; only the navigation strip may scroll horizontally. Re-open advanced hardware controls and check diagnostic read-only behavior. Do not remove any earlier acceptance steps.
+
+### v0.3.3 — HA-native actions and entities
+
+1. Upgrade from 0.3.2 without removing the config entry; previous galleries,
+   recipes and buttons remain intact. Inspect native OpenDisplay device for new
+   Studio sensors (no duplicate native temperature/battery). Add another native
+   device and confirm discovery; unload Studio without removing native entities.
+2. Call render_recipe and render_text with show=false; no physical refresh;
+   response ID can be passed to page_control open. Check text wraps across
+   pages and keeps native colors; center returns to first page for documents.
+3. Render camera.weather_wallpaper or local media with show=true. Check
+   successful result, upload timestamp, mode, page count. Re-render same slot;
+   collection count unchanged and preview not stale. No browser required.
+4. Test failure and cancellation: original slot remains if commit fails; a
+   failed send leaves saved collection and does not retry. Direct Studio upload
+   invalidates managed confirmation, does not resume slideshow automatically.
+5. Test Colour24 readiness inside/outside/unknown sensor window, without
+   overriding firmware. Confirm no raw image payload in recorder/state.
+6. Run HA contract CI, full unit suites and browser smoke; validate actual entity
+   creation, actions and physical display on HA before claiming complete support.

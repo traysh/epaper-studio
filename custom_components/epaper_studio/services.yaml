@@ -107,3 +107,111 @@ show_recipe:
       default: false
       selector:
         boolean:
+render_image:
+  name: Render image
+  description: Prepare a media image or camera snapshot for a display, save the verified rendering in the Studio library and optionally show it. Returns a collection ID if response data is requested. Server-side presets only; no browser is needed.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: opendisplay
+    image:
+      description: Home Assistant local media image. Provide either image or camera_entity.
+      selector:
+        media:
+          accept: [image/*]
+    camera_entity:
+      description: Snapshot from an existing Home Assistant camera entity. Provide either camera_entity or image.
+      selector:
+        entity:
+          filter:
+            - domain: camera
+    title:
+      selector:
+        text:
+    preset:
+      default: baseline
+      selector:
+        text:
+    settings:
+      description: Overrides to the selected server-side preset.
+      selector:
+        object:
+    slot:
+      description: Optional name for a reusable rendering slot scoped to the display and content type. Replaces only previous action-generated content in that slot.
+      selector:
+        text:
+    show:
+      default: false
+      description: Send the saved rendering immediately. Otherwise no Bluetooth transmission occurs.
+      selector:
+        boolean:
+render_recipe:
+  name: Render recipe
+  description: Render and paginate a Markdown or structured JSON recipe, save it and optionally show the first page. Returns a collection ID if requested.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: opendisplay
+    markdown:
+      description: Recipe with title, ingredients and preparation headings, in English or Portuguese.
+      selector:
+        text:
+          multiline: true
+    recipe:
+      description: Structured recipe object with title, ingredients, steps and optional meta, servings, target_servings and language.
+      selector:
+        object:
+    large:
+      default: false
+      selector:
+        boolean:
+    slot:
+      description: Optional reusable rendering slot. Replaces previous action-generated recipe in this slot for this display.
+      selector:
+        text:
+    show:
+      default: false
+      selector:
+        boolean:
+render_text:
+  name: Render text
+  description: Paginate a plain text or simple Markdown document, with a two-column layout or large reading mode. Saves it in Recipes and optionally shows the first page.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: opendisplay
+    title:
+      description: Optional title; otherwise the first Markdown H1 or Document is used.
+      selector:
+        text:
+    text:
+      required: true
+      selector:
+        text:
+          multiline: true
+    large:
+      default: false
+      selector:
+        boolean:
+    slot:
+      description: Optional reusable rendering slot, such as a shopping list or dashboard.
+      selector:
+        text:
+    show:
+      default: false
+      selector:
+        boolean:
+list_collections:
+  name: List collections
+  description: Return metadata and collection IDs for saved galleries, recipes and documents. No image content or Bluetooth traffic.
+  fields:
+    kind:
+      selector:
+        select:
+          options: [gallery, recipe, document]

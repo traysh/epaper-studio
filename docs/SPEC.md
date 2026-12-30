@@ -122,3 +122,30 @@
 - Thumbnails derive only from stored previews, max 12 per batch, 180×108 bounding box, max 65536 base64 characters each, read one image at a time; missing/corrupt preview must not cause reprocessing or disable navigation. UI caches only the selected batch and keeps absolute page indices. No new persistent image assets.
 - Multi-file gallery import sequentially submits each original via the existing baseline path, reports count already committed on error, and does not retry an ambiguous operation. No favorite feature.
 - Keep previous empty-collection/busy recovery tests. A real Chromium UI smoke test (mock HA RPC) validates first-use workflows, all sections, themes, mobile layout and disclosure persistence. Real BLE and the exact installed HA integration are not exercised by this test.
+
+## v0.3.3 — Native automation API
+
+- User requests sensors and actions, including server-side render of images,
+  recipes and other text. Keep the approved v0.3.2 workspace layout, existing
+  page controls, binary asset store, and all prior invariants. No favorites.
+- Register sensor/binary_sensor platforms on the existing OpenDisplay device;
+  share a cached-state coordinator, update at 5 s, discover devices added later,
+  never read BLE for status. Do not duplicate native temperature/battery/events.
+  States and action responses contain metadata only. Managed confirmation means
+  successful last page upload, never physical on-glass identity. A direct Studio
+  upload invalidates confirmation and pauses navigation; native external sends
+  are not reliably observed. No hold codes/partial update added.
+- Render actions must be admin/system-only, explicit target, bounded, and
+  independent of frontend. Render-only never sends; optional show occurs after
+  persistent commit. Reuse page_control and existing native transmission, with
+  exact frame hash validation and frozen calibration on image replay. Generic
+  text has its own paginated renderer; preserve all words/list numbering and
+  native ink values. No full Markdown/HTML engine, external URL or shell.
+- A named slot is scoped to device and kind, action-generated only, replaced
+  atomically; manual album edits detach slot ownership. Active/return bookmarks
+  referencing replacement become unconfirmed/paused and index reset to zero.
+  Persisted references remain valid under storage failure and GC; response is
+  small JSON. On failed show, saved render remains available; no retry.
+- Recipe and document rendering limited to 800×480 Spectra 6. User actions keep
+  existing `upload_image`, `show_recipe`, `page_control` signatures. EPDOptimize
+  browser-only unchanged. No new HA dependency or storage schema migration.

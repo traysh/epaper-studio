@@ -508,7 +508,7 @@ class Studio:
         detail=await self.history_detail(receipt["history_id"],("preview",))
         return {"preview":detail.get("preview")}
 
-    async def send(self,device_id,data,s,temperature=None,temperature_entity=None,expected_frame=None,chart=False,external=None,frozen_palette=None,freeze_palette=False):
+    async def send(self,device_id,data,s,temperature=None,temperature_entity=None,expected_frame=None,chart=False,external=None,frozen_palette=None,freeze_palette=False,page_managed=False):
         if self.closed: raise RuntimeError("Studio is unloading")
         if s.engine=="colour24-recipe" and expected_frame is None: raise ValueError("Render and validate the Colour24 recipe before sending")
         if expected_frame is not None and (not isinstance(expected_frame,str) or len(expected_frame)!=64 or any(c not in "0123456789abcdef" for c in expected_frame)):
@@ -538,6 +538,8 @@ class Studio:
         task=asyncio.create_task(self._send(e,device_id,data,s,p,temperature,source,snapshot,palette_name,palette_rec,expected_frame,chart,external))
         self.tasks.add(task)
         runtime.upload_task=task; self.jobs[device_id]={"state":"preparing","done":0,"total":0}
+        if not page_managed and getattr(self,"pages",None) is not None:
+            self.pages.invalidate_external(device_id)
         try:
             return await task
         except asyncio.CancelledError:

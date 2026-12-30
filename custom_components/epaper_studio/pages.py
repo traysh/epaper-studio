@@ -10,9 +10,11 @@ import random
 import time
 import uuid
 from dataclasses import asdict
+from datetime import datetime, timezone
 from .assets import Assets, MAX_DISK
 from .pipeline import Settings
 from .recipes import parse_recipe, from_json, render
+from .documents import parse_document, render_document
 from .colour24 import bodies, mode_header
 
 _LOGGER=logging.getLogger(__name__)
@@ -157,7 +159,7 @@ class Pages:
         if cfg is not None:
             try: cfg,_=self.studio.colour24_config(dev,cfg)
             except (ValueError,TypeError): pass
-        return {'collections':[{**{k:v for k,v in c.items() if k not in ('pages','recipe')},'count':len(c['pages']),
+        return {'collections':[{**{k:v for k,v in c.items() if k not in ('pages','recipe','document')},'count':len(c['pages']),
                   'pages':[{'id':p['id'],'label':p['label'],'section':p.get('section'),'mode':p['settings']['mode']} for p in c['pages']]} for c in self.data['collections'].values()],
                 'session':self.data['sessions'].get(dev),'buttons':self.data['buttons'].get(dev,{}),'candidates':self.candidates(dev) if dev else [],
                 'hardware':hardware_info(cfg,temp) if cfg else {},'error':self.errors.get(dev),'bytes':self.assets.size(collect_records(self.data))}
@@ -204,7 +206,7 @@ class Pages:
                         p['external_source']=self.assets.put(self.studio.assets.read(h['external_source'])); p['external_render']=h['external_render']
                     return p
                 p=await self.studio.io(copy_page)
-            new=copy.deepcopy(self.data); new['collections'][cid]['pages'].append(p); await self.commit(new); return p['id']
+            new=copy.deepcopy(self.data); new['collections'][cid]['pages'].append(p); new['collections'][cid].pop('render_slot',None); await self.commit(new); return p['id']
 
     async def add_photo(self,cid,dev,data,label):
         from .pipeline import prepare
@@ -218,7 +220,7 @@ class Pages:
             except Exception: cached=None  # Exact cache is optional, replay is hash checked.
             p={'id':uuid.uuid4().hex,'label':self.title(label),'device_id':dev,'settings':NATIVE.copy() if cached else asdict(settings),'frame_sha256':result['frame_sha256'],'source':await self.studio.io(self.assets.put,cached or data),'preview':await self.studio.io(self.assets.put,result['preview'])}
             if cached: p['page_original']=await self.studio.io(self.assets.put,data)
-            new=copy.deepcopy(self.data); new['collections'][cid]['pages'].append(p); await self.commit(new); return p['id']
+            new=copy.deepcopy(self.data); new['collections'][cid]['pages'].append(p); new['collections'][cid].pop('render_slot',None); await self.commit(new); return p['id']
 
     async def create_recipe(self,text=None,raw=None,large=False):
         if type(large) is not bool: raise ValueError('Invalid layout')
@@ -233,6 +235,98 @@ class Pages:
                 ref=await self.studio.io(self.assets.put,png)
                 pages.append({'id':uuid.uuid4().hex,'label':f'{i+1} · {section}','section':section,'settings':NATIVE.copy(),'source':ref,'preview':ref})
             cid=uuid.uuid4().hex; new=copy.deepcopy(self.data); new['collections'][cid]={'id':cid,'name':recipe.title,'kind':'recipe','pages':pages,'recipe':asdict(recipe),'large':large}; await self.commit(new); return cid
+
+    def _render_destination(self,kind,dev,slot):
+        # Only action-owned collections can be replaced. A named slot is scoped
+        # to a device and content type, never to an arbitrary user album.
+        if slot is not None:
+            if not isinstance(slot,str) or not 1<=len(slot)<=64 or not slot.strip():
+                raise ValueError('Render slot must contain 1–64 characters')
+            for cid,c in self.data['collections'].items():
+                if (c.get('kind'),c.get('render_device'),c.get('render_slot'))==(kind,dev,slot):
+                    return cid
+        if len(self.data['collections'])>=100: raise ValueError('Collection limit reached; delete unused collections or reuse a render slot')
+        return uuid.uuid4().hex
+
+    def _replace_render(self,cid,record):
+        new=copy.deepcopy(self.data)
+        new['collections'][cid]=record
+        # Replacing a render changes the bookmark, not the physical screen.
+        # Do not let the slideshow advance a replaced, unconfirmed page.
+        for session in new['sessions'].values():
+            for bookmark in (session,session.get('return')):
+                if bookmark and bookmark.get('collection')==cid:
+                    bookmark.update(index=0,playing=False,confirmed=False)
+        return new
+
+    async def render_action_image(self,dev,data,label,settings,slot=None):
+        """Prepare and persist a verified frame without initiating a BLE write."""
+        from .pipeline import prepare
+        async with self.lock:
+            if settings.engine in ('colour24-chart','colour24-recipe'):
+                raise ValueError('Calibration/recipe-index images require their dedicated validated workflow')
+            label=self.title(label)
+            cid=self._render_destination('gallery',dev,slot)
+            cfg=self.studio.entry(dev).runtime_data.device_config
+            _,palette=self.studio.palette_record(settings,dev) if settings.palette or settings.palette24 else (None,None)
+            raw_palette=(palette if settings.mode=='colour24' else palette['rgb']) if palette else None
+            if settings.mode=='colour24':
+                from .colour24 import is_panel35
+                if is_panel35(cfg): cfg,_=self.studio.colour24_config(dev,cfg)
+            result,prepared=await self.studio.process(prepare,data,cfg,settings,raw_palette)
+            if not result.get('frame_sha256'): raise ValueError('Renderer did not return frame hash')
+            try: cached=await self.studio.io(native_cache,prepared,cfg)
+            except Exception: cached=None
+            # Cache only native six-ink frames whose bytes are proven equivalent.
+            # Keep original settings and palette snapshot for exact re-render otherwise.
+            p={'id':uuid.uuid4().hex,'label':label,'device_id':dev,'settings':NATIVE.copy() if cached else asdict(settings),
+               'render_settings':asdict(settings),'frame_sha256':result['frame_sha256'],
+               'palette_snapshot':None if cached else palette,'source':await self.studio.io(self.assets.put,cached or data),
+               'preview':await self.studio.io(self.assets.put,result['preview'])}
+            if cached: p['page_original']=await self.studio.io(self.assets.put,data)
+            record={'id':cid,'name':label,'kind':'gallery','pages':[p],'render_device':dev,'render_slot':slot,'rendered_at':datetime.now(timezone.utc).isoformat()}
+            await self.commit(self._replace_render(cid,record))
+            return cid
+
+    async def render_action_document(self,dev,*,text=None,raw=None,title=None,large=False,slot=None,recipe=False):
+        """Server-side text/recipe action, same bounded library as the panel."""
+        if type(large) is not bool: raise ValueError('Invalid layout')
+        d=self.studio.entry(dev).runtime_data.device_config.displays[0]
+        if (d.pixel_width,d.pixel_height)!=(800,480) or int(d.color_scheme) not in (4,8):
+            raise ValueError('Documents currently require 800×480 Spectra 6')
+        if recipe:
+            if (text is None)==(raw is None): raise ValueError('Provide Markdown or structured JSON')
+            parsed=parse_recipe(text) if text is not None else from_json(raw)
+            name=parsed.title; kind='recipe'; fn=render; args=(parsed,large)
+        else:
+            name,lines=parse_document(text,title); kind='document'; fn=render_document; args=(name,lines,large)
+        async with self.lock:
+            cid=self._render_destination(kind,dev,slot)
+            images=await self.studio.process(fn,*args)
+            pages=[]
+            for i,(section,png) in enumerate(images):
+                ref=await self.studio.io(self.assets.put,png)
+                pages.append({'id':uuid.uuid4().hex,'label':f'{i+1} · {section}','section':section,'settings':NATIVE.copy(),'source':ref,'preview':ref,'device_id':dev})
+            record={'id':cid,'name':name,'kind':kind,'pages':pages,'large':large,'render_device':dev,'render_slot':slot,'rendered_at':datetime.now(timezone.utc).isoformat()}
+            if recipe: record['recipe']=asdict(parsed)
+            else: record['document']=text
+            await self.commit(self._replace_render(cid,record))
+            return cid
+
+    def render_receipt(self,cid):
+        c=self.collection(cid)
+        return {'collection_id':cid,'kind':c['kind'],'title':c['name'],'page_count':len(c['pages']),
+                'frame_sha256':c['pages'][0].get('frame_sha256') if len(c['pages'])==1 else None}
+
+    def list_collections(self,kind=None):
+        return {'collections':[self.render_receipt(cid) for cid,c in self.data['collections'].items() if kind is None or c['kind']==kind]}
+
+    def invalidate_external(self,dev):
+        # Manual Studio uploads stop managed navigation. No proof of glass state;
+        # persisted sessions are always marked unconfirmed on startup as well.
+        if dev in self.data['sessions']:
+            self.data['sessions'][dev].update(confirmed=False,playing=False)
+            self.due.pop(dev,None)
 
     async def preview(self,cid,index):
         async with self.lock:
@@ -277,7 +371,9 @@ class Pages:
             new=copy.deepcopy(self.data)
             if page is None: del new['collections'][cid]
             elif self.collection(cid)['kind']!='gallery': raise ValueError('Delete the entire recipe, not individual numbered pages')
-            else: new['collections'][cid]['pages']=[p for p in new['collections'][cid]['pages'] if p['id']!=page]
+            else:
+                new['collections'][cid]['pages']=[p for p in new['collections'][cid]['pages'] if p['id']!=page]
+                new['collections'][cid].pop('render_slot',None)
             await self.commit(new)
 
     async def command(self,dev,action,cid=None,index=0,interval=300,shuffle=False,wait_seconds=0):
@@ -299,8 +395,8 @@ class Pages:
             if not c['pages'] or type(index) is not int or not 0<=index<len(c['pages']): raise ValueError('Select a valid page')
             if type(interval) is not int or not 60<=interval<=86400 or type(shuffle) is not bool: raise ValueError('Interval must be 60–86400 seconds')
             ret=None
-            if c['kind']=='recipe' and old:
-                ret=old.get('return') if self.collection(old['collection'])['kind']=='recipe' else {**old,'playing':False,'return':None}
+            if c['kind'] in ('recipe','document') and old:
+                ret=old.get('return') if self.collection(old['collection'])['kind'] in ('recipe','document') else {**old,'playing':False,'return':None}
             s={'collection':cid,'index':index,'playing':action=='start','interval':interval,'shuffle':shuffle,'return':ret,'confirmed':False}
         else:
             if old is None: raise ValueError('Open a collection first')
@@ -320,6 +416,8 @@ class Pages:
                     dest=s['index']+(-1 if action=='previous' else 1)
                     s['index']=dest%n if c['kind']=='gallery' else max(0,min(n-1,dest))
                 if s['index']==old['index'] and old.get('confirmed'): self.due[dev]=time.monotonic()+s['interval']; return s
+            elif action=='center' and c['kind']=='document':
+                s['index']=0
             elif action=='center' and c['kind']=='recipe':
                 sections=[p.get('section') for p in c['pages']]; target='ingredients' if sections[s['index']]=='steps' else 'steps'
                 if target not in sections: return s
@@ -328,7 +426,7 @@ class Pages:
             else: raise ValueError('Unknown page action')
         c=self.collection(s['collection']); p=c['pages'][s['index']]
         if p.get('device_id') and p['device_id']!=dev: raise ValueError('Photo was prepared for another display')
-        if c['kind']=='recipe':
+        if c['kind'] in ('recipe','document'):
             d=self.studio.entry(dev).runtime_data.device_config.displays[0]
             if (d.pixel_width,d.pixel_height)!=(800,480) or int(d.color_scheme) not in (4,8): raise ValueError('Recipes currently require 800×480 Spectra 6')
         if p['settings']['mode']=='colour24' and wait_seconds:
@@ -347,7 +445,7 @@ class Pages:
         if p.get('external_source'): external=(await self.studio.io(self.assets.read,p['external_source']),p['external_render'])
         # Failed or interrupted writes never advance the confirmed page. Do not retry automatically.
         try:
-            result=await self.studio.send(dev,data,Settings.parse(p['settings']),expected_frame=p.get('frame_sha256'),external=external,frozen_palette=p.get('palette_snapshot'),freeze_palette=True)
+            result=await self.studio.send(dev,data,Settings.parse(p['settings']),expected_frame=p.get('frame_sha256'),external=external,frozen_palette=p.get('palette_snapshot'),freeze_palette=True,page_managed=True)
             if result.get('status')!='sent': raise RuntimeError('Page not confirmed')
         except BaseException:
             if old:

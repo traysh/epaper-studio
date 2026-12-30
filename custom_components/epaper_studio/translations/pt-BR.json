@@ -1,1 +1,213 @@
-{"config":{"step":{"user":{"title":"ePaper Studio","description":"Adicione um laboratório fotográfico local para seus dispositivos OpenDisplay existentes."}},"abort":{"already_configured":"O ePaper Studio já está configurado."}}}
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "ePaper Studio",
+        "description": "Adicione um laboratório fotográfico local para seus dispositivos OpenDisplay existentes."
+      }
+    },
+    "abort": {
+      "already_configured": "O ePaper Studio já está configurado."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "session": {
+        "name": "Sessão do Studio"
+      },
+      "collection": {
+        "name": "Coleção do Studio"
+      },
+      "page": {
+        "name": "Página do Studio"
+      },
+      "page_count": {
+        "name": "Total de páginas do Studio"
+      },
+      "progress": {
+        "name": "Progresso de envio do Studio"
+      },
+      "last_attempt": {
+        "name": "Última tentativa de envio do Studio"
+      },
+      "last_result": {
+        "name": "Último resultado de envio do Studio"
+      },
+      "last_render": {
+        "name": "Última renderização do Studio"
+      }
+    },
+    "binary_sensor": {
+      "busy": {
+        "name": "Studio ocupado"
+      },
+      "slideshow": {
+        "name": "Slideshow do Studio ativo"
+      },
+      "page_confirmed": {
+        "name": "Envio da página do Studio confirmado"
+      },
+      "colour24_eligible": {
+        "name": "Temperatura do Studio adequada ao Colour24"
+      }
+    }
+  },
+  "services": {
+    "upload_image": {
+      "name": "Enviar fotografia",
+      "description": "Processa e envia uma imagem local para o dispositivo.",
+      "fields": {
+        "device_id": {
+          "name": "Dispositivo OpenDisplay"
+        },
+        "image": {
+          "name": "Imagem"
+        },
+        "preset": {
+          "name": "Preset"
+        },
+        "settings": {
+          "name": "Parâmetros"
+        },
+        "temperature": {
+          "name": "Temperatura ambiente"
+        },
+        "temperature_entity": {
+          "name": "Sensor de temperatura ambiente"
+        }
+      }
+    },
+    "page_control": {
+      "name": "Controlar galeria ou receita",
+      "description": "Navega pelas páginas e controla o slideshow.",
+      "fields": {
+        "device_id": {
+          "name": "Dispositivo OpenDisplay"
+        },
+        "action": {
+          "name": "Ação"
+        },
+        "collection": {
+          "name": "ID da coleção"
+        },
+        "index": {
+          "name": "Índice da página"
+        },
+        "interval": {
+          "name": "Intervalo"
+        },
+        "shuffle": {
+          "name": "Ordem aleatória"
+        },
+        "wait_seconds": {
+          "name": "Espera térmica"
+        }
+      }
+    },
+    "show_recipe": {
+      "name": "Exibir receita",
+      "description": "Salva e exibe uma receita.",
+      "fields": {
+        "device_id": {
+          "name": "Dispositivo OpenDisplay"
+        },
+        "markdown": {
+          "name": "Receita Markdown"
+        },
+        "recipe": {
+          "name": "Receita estruturada"
+        },
+        "large": {
+          "name": "Leitura ampliada"
+        }
+      }
+    },
+    "render_image": {
+      "name": "Renderizar imagem",
+      "description": "Prepara uma imagem da mídia local ou de uma câmera, salva o resultado e opcionalmente exibe.",
+      "fields": {
+        "device_id": {
+          "name": "Dispositivo OpenDisplay"
+        },
+        "image": {
+          "name": "Imagem"
+        },
+        "camera_entity": {
+          "name": "Entidade de câmera"
+        },
+        "title": {
+          "name": "Título"
+        },
+        "preset": {
+          "name": "Preset"
+        },
+        "settings": {
+          "name": "Parâmetros"
+        },
+        "slot": {
+          "name": "Identificador reutilizável"
+        },
+        "show": {
+          "name": "Exibir imediatamente"
+        }
+      }
+    },
+    "render_recipe": {
+      "name": "Renderizar receita",
+      "description": "Pagina uma receita Markdown ou JSON, salva e opcionalmente exibe.",
+      "fields": {
+        "device_id": {
+          "name": "Dispositivo OpenDisplay"
+        },
+        "markdown": {
+          "name": "Receita Markdown"
+        },
+        "recipe": {
+          "name": "Receita estruturada"
+        },
+        "large": {
+          "name": "Leitura ampliada"
+        },
+        "slot": {
+          "name": "Identificador reutilizável"
+        },
+        "show": {
+          "name": "Exibir imediatamente"
+        }
+      }
+    },
+    "render_text": {
+      "name": "Renderizar texto",
+      "description": "Pagina texto simples ou Markdown, salva e opcionalmente exibe.",
+      "fields": {
+        "device_id": {
+          "name": "Dispositivo OpenDisplay"
+        },
+        "title": {
+          "name": "Título"
+        },
+        "text": {
+          "name": "Texto"
+        },
+        "large": {
+          "name": "Leitura ampliada"
+        },
+        "slot": {
+          "name": "Identificador reutilizável"
+        },
+        "show": {
+          "name": "Exibir imediatamente"
+        }
+      }
+    },
+    "list_collections": {
+      "name": "Listar coleções",
+      "description": "Retorna os identificadores e metadados das coleções salvas.",
+      "fields": {
+        "kind": {
+          "name": "Tipo de coleção"
+        }
+      }
+    }
+  }
+}

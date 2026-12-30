@@ -15,7 +15,12 @@ from .pipeline import Settings, PRESETS, decode64, swatches
 from .studio import Studio
 from .external import parse_external
 from .pages import Pages
+from .render_actions import register_actions
+from .entity import StudioCoordinator
+from homeassistant.const import Platform
 from homeassistant.helpers.storage import Store
+
+PLATFORMS=(Platform.SENSOR,Platform.BINARY_SENSOR)
 
 _LOGGER=logging.getLogger(__name__)
 CONFIG_SCHEMA=cv.config_entry_only_config_schema(DOMAIN)
@@ -104,6 +109,7 @@ async def async_setup(hass,config):
         StaticPathConfig("/epaper_studio/epd-engine-v0.2.1.mjs",str(path.parent/"epd-engine-v0.2.1.mjs"),False),
         StaticPathConfig("/epaper_studio/epdoptimize-1.4.2",str(path.parent/"epdoptimize-1.4.2"),True),
     ])
+    register_actions(hass,_media_bytes)
     return True
 
 SERVICE_SCHEMA=vol.Schema({vol.Required("device_id"):cv.string,vol.Required("image"):MediaSelector(MediaSelectorConfig(accept=["image/*"])),vol.Optional("preset",default="baseline"):cv.string,vol.Optional("settings",default={}):dict,vol.Optional("temperature"):vol.Coerce(float),vol.Optional("temperature_entity"):cv.entity_id})
@@ -127,6 +133,7 @@ async def async_setup_entry(hass,entry):
     studio=Studio(hass); await studio.load()
     studio.pages=Pages(studio,Store(hass,1,DOMAIN+"_pages",private=True)); await studio.pages.load()
     hass.data[DOMAIN]=studio
+    studio.status_coordinator=StudioCoordinator(hass,entry,studio)
     async def upload(call):
         if call.context.user_id:
             user=await hass.auth.async_get_user(call.context.user_id)
@@ -171,6 +178,8 @@ async def async_setup_entry(hass,entry):
         hass.services.async_register(DOMAIN,"upload_image",upload,schema=SERVICE_SCHEMA)
         hass.services.async_register(DOMAIN,"page_control",page_control,schema=vol.Schema({vol.Required("device_id"):cv.string,vol.Required("action"):vol.In(("open","start","previous","next","center","play","pause","exit","stop","resend")),vol.Optional("collection"):cv.string,vol.Optional("index",default=0):int,vol.Optional("interval",default=300):int,vol.Optional("shuffle",default=False):bool,vol.Optional("wait_seconds",default=0):int}))
         hass.services.async_register(DOMAIN,"show_recipe",show_recipe,schema=vol.Schema({vol.Required("device_id"):cv.string,vol.Exclusive("markdown","recipe_input"):cv.string,vol.Exclusive("recipe","recipe_input"):dict,vol.Optional("large",default=False):bool}))
+        await studio.status_coordinator.async_config_entry_first_refresh()
+        await hass.config_entries.async_forward_entry_setups(entry,PLATFORMS)
         studio.pages.start()
     except Exception:
         await studio.pages.close()
@@ -181,6 +190,7 @@ async def async_setup_entry(hass,entry):
     return True
 
 async def async_unload_entry(hass,entry):
+    if not await hass.config_entries.async_unload_platforms(entry,PLATFORMS): return False
     studio=hass.data.get(DOMAIN)
     if studio:
         await studio.pages.close()

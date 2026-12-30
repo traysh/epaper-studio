@@ -56,3 +56,16 @@ Review date: 2026-12-28. Library main is not guaranteed identical to Core's pinn
 - Native HA 2026.12.3 `homeassistant/components/opendisplay/event.py`: emits legacy button_down/up plus standardized press_start/end; debounce the duplicate, ignore release. https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/components/opendisplay/event.py
 - Firmware storage tracking: https://github.com/OpenDisplay/Firmware_Unified/issues/168 — nRF52840 slot store, host support missing, new firmware 3.5 planned; read-only probe limited to 3.4.0.
 - `py-opendisplay` v8.3.1 facade `send_raw(frame, reply=True, timeout=10)` is big-endian two-byte command and returns unchecked bytes. No raw public service. https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/device/facade.py
+
+### v0.3.3 HA automation API audit
+- HA 2026.12.3 `core.py`: `SupportsResponse.OPTIONAL` / `ONLY`,
+  `ServiceCall.return_response`, `HomeAssistant(config_dir)`.
+- `helpers/update_coordinator.py`: `config_entry`, `always_update=False`,
+  `async_config_entry_first_refresh`, coordinator entity lifecycle.
+- `components/camera/__init__.py`: `async_get_image(hass, entity_id, timeout=...)`
+  returns Image with bytes in `content`. Existing media_source local path
+  resolution reused. No arbitrary URL fetch.
+- HA 2026.12.3 requires Python >=3.14.2; separate CI uses 3.14. Local runtime
+  3.13 cannot execute real HA or the pinned OpenDisplay dependency; unit tests
+  use explicit doubles. HA native sensor entity registry association is not a
+  new OpenDisplay config entry or new BLE device.
