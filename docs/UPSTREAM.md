@@ -69,3 +69,10 @@ Review date: 2026-12-28. Library main is not guaranteed identical to Core's pinn
   3.13 cannot execute real HA or the pinned OpenDisplay dependency; unit tests
   use explicit doubles. HA native sensor entity registry association is not a
   new OpenDisplay config entry or new BLE device.
+
+### v0.3.6 named-mode contract
+
+- https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/device/drive_write.py — header-only start with stream=None, response validates actual mode/pass count before send_data_chunks, then refresh completion. Mode object requires name, mode_index, passes, temperature window; same pinned private bridge as Colour24. No compression inline on experimental named path.
+- https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/models/panel_drive.py — 0xff inherits scheme, 0xAE wire head.
+- https://github.com/OpenDisplay/py-opendisplay/blob/main/src/opendisplay/models/panel_drive.py — 2.9 tail flags and hold mask, compressed sequence length bit.
+- https://github.com/OpenDisplay/py-opendisplay/blob/main/docs/drive-modes.md — prior-frame etag requirement for differential/HOLD/RECT; unavailable on pinned bridge.

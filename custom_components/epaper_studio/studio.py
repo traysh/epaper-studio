@@ -510,9 +510,14 @@ class Studio:
         detail=await self.history_detail(receipt["history_id"],("preview",))
         return {"preview":detail.get("preview")}
 
-    async def send(self,device_id,data,s,temperature=None,temperature_entity=None,expected_frame=None,chart=False,external=None,frozen_palette=None,freeze_palette=False,page_managed=False,fast_refresh=False):
+    async def send(self,device_id,data,s,temperature=None,temperature_entity=None,expected_frame=None,chart=False,external=None,frozen_palette=None,freeze_palette=False,page_managed=False,fast_refresh=False,refresh_strategy=None,benchmark_mode=None,approved_refresh=()):
         if self.closed: raise RuntimeError("Studio is unloading")
         if type(fast_refresh) is not bool or (fast_refresh and (not page_managed or s.engine!="native-png" or s.mode!="full")): raise ValueError("Fast refresh is only for managed native text pages")
+        from .refresh import STRATEGIES,BENCHMARK_MODES
+        if refresh_strategy is not None and refresh_strategy not in STRATEGIES: raise ValueError("Invalid refresh strategy")
+        if benchmark_mode is not None and benchmark_mode not in BENCHMARK_MODES: raise ValueError("Invalid benchmark mode")
+        if (refresh_strategy is not None or benchmark_mode is not None) and (not page_managed or s.engine!="native-png" or s.mode!="full"):
+            raise ValueError("Named refresh is only for managed native text pages")
         if s.engine=="colour24-recipe" and expected_frame is None: raise ValueError("Render and validate the Colour24 recipe before sending")
         if expected_frame is not None and (not isinstance(expected_frame,str) or len(expected_frame)!=64 or any(c not in "0123456789abcdef" for c in expected_frame)):
             raise ValueError("Invalid preview frame hash")
@@ -538,7 +543,7 @@ class Studio:
             palette_name,palette_rec=self.palette_record(s,device_id,snapshot) if s.palette or s.palette24 else (None,None)
             p=(palette_rec if s.mode=="colour24" else palette_rec["rgb"]) if palette_rec else self.palette(s,device_id)
         # No await between checking and reserving. Native uploads can cancel our child task.
-        task=asyncio.create_task(self._send(e,device_id,data,s,p,temperature,source,snapshot,palette_name,palette_rec,expected_frame,chart,external,fast_refresh))
+        task=asyncio.create_task(self._send(e,device_id,data,s,p,temperature,source,snapshot,palette_name,palette_rec,expected_frame,chart,external,fast_refresh,refresh_strategy,benchmark_mode,approved_refresh))
         self.tasks.add(task)
         runtime.upload_task=task; self.jobs[device_id]={"state":"preparing","done":0,"total":0}
         if not page_managed and getattr(self,"pages",None) is not None:
@@ -553,7 +558,7 @@ class Studio:
             self.jobs.pop(device_id,None)
             self.tasks.discard(task)
 
-    async def _send(self,e,device_id,data,s,p,temperature,temperature_entity=None,snapshot=None,palette_name=None,palette_rec=None,expected_frame=None,chart=False,external=None,fast_refresh=False):
+    async def _send(self,e,device_id,data,s,p,temperature,temperature_entity=None,snapshot=None,palette_name=None,palette_rec=None,expected_frame=None,chart=False,external=None,fast_refresh=False,refresh_strategy=None,benchmark_mode=None,approved_refresh=()):
         import opendisplay as od
         from .pipeline import checked_kwargs, LegacyDriveFrames
         rec={"id":uuid.uuid4().hex,"device_id":device_id,"at":datetime.now(timezone.utc).isoformat(),"settings":asdict(s),"temperature":temperature,"temperature_entity":temperature_entity,"library":version("py-opendisplay"),"studio_version":VERSION,"status":"failed","source":data,"palette_rgb":p.get("rgb") if isinstance(p,dict) else p,"palette_snapshot":palette_rec,"resolved_palette":palette_name,"calibration_chart":bool(chart)}
@@ -650,16 +655,38 @@ class Studio:
                         reported=await fn(prepared,**checked_kwargs(fn,{"progress_callback":progress}))
                     rec["reported_panel_temperature"]=reported if type(reported) in (int,float) else None
                 else:
-                    fn=getattr(dev.legacy,"upload_prepared_image",None)
-                    if fn is None: raise RuntimeError("Installed library lacks prepared-image upload; not sending a second-dithered preview")
-                    kwargs={"progress_callback":progress}
-                    if fast_refresh:
-                        from .pages import fast_mode_eligible
-                        if fast_mode_eligible(cfg,(snapshot or {}).get("device_temperature")) and "refresh_mode" in inspect.signature(fn).parameters and hasattr(od,"RefreshMode") and hasattr(od.RefreshMode,"FAST"):
-                            kwargs["refresh_mode"]=od.RefreshMode.FAST
-                            rec["refresh_requested"]="fast"
-                        else: rec["refresh_fallback"]="Fast mode not verified in live configuration or library"
-                    await fn(prepared,**checked_kwargs(fn,kwargs))
+                    from .refresh import choose,validate_prepared
+                    named=None
+                    if benchmark_mode or refresh_strategy in ("quick","experimental","auto"):
+                        if getattr(od,"__version__",None)=="8.3.1":
+                            named=choose(benchmark_mode or refresh_strategy,cfg,(snapshot or {}).get("device_temperature"),approved_refresh)
+                        if named is None:
+                            if benchmark_mode: raise ValueError("Benchmark mode is not verified in live configuration, library or temperature; no test frames sent")
+                            rec["refresh_fallback"]="No compatible/approved named mode in live configuration or temperature; using full"
+                    elif refresh_strategy=="partial":
+                        rec["refresh_fallback"]="Partial requires verified previous-frame identity; using full"
+                    if named is not None:
+                        from opendisplay.device.drive_write import drive_write
+                        frame=validate_prepared(prepared,result)
+                        rec["refresh_requested"]=named.mode.name
+                        rec["refresh_signature"]=named.signature
+                        # Header-only START. Do not send compressed inline data before
+                        # the firmware confirms the actual mode and pass count.
+                        async with dev.legacy._transaction():
+                            reported=await drive_write(dev.legacy._uploader,dev.legacy._channel,named.mode,frame,stream=None,refresh=od.RefreshMode.FULL,progress_callback=progress)
+                        rec["refresh_actual"]=named.mode.name
+                        rec["reported_panel_temperature"]=reported if type(reported) in (int,float) and math.isfinite(reported) else None
+                    else:
+                        fn=getattr(dev.legacy,"upload_prepared_image",None)
+                        if fn is None: raise RuntimeError("Installed library lacks prepared-image upload; not sending a second-dithered preview")
+                        kwargs={"progress_callback":progress}
+                        if fast_refresh:
+                            from .pages import fast_mode_eligible
+                            if fast_mode_eligible(cfg,(snapshot or {}).get("device_temperature")) and "refresh_mode" in inspect.signature(fn).parameters and hasattr(od,"RefreshMode") and hasattr(od.RefreshMode,"FAST"):
+                                kwargs["refresh_mode"]=od.RefreshMode.FAST
+                                rec["refresh_requested"]="fast"
+                            else: rec["refresh_fallback"]="Fast mode not verified in live configuration or library"
+                        await fn(prepared,**checked_kwargs(fn,kwargs))
                 timing["upload_and_refresh_s"]=round(time.monotonic()-upload_started,3)
                 if "transfer_callback_s" in timing:
                     timing["after_transfer_callback_s"]=round(max(0,timing["upload_and_refresh_s"]-timing["transfer_callback_s"]),3)
@@ -679,16 +706,16 @@ class Studio:
                 # These specific protocol errors contain only mode/temperature
                 # metadata (never a connection address or key). Preserve the
                 # distinction between ambient sensor and reported panel temp.
-                elif s.mode=="colour24" and type(err).__name__=="DriveModeSubstitutedError":
+                elif (s.mode=="colour24" or rec.get("refresh_signature")) and type(err).__name__=="DriveModeSubstitutedError":
                     actual=getattr(err,"actual",None); temp=getattr(err,"temp_c",None)
                     rec["reported_panel_temperature"]=temp if type(temp) in (int,float) and math.isfinite(temp) else None
                     rec["actual_drive_mode"]=actual if type(actual) is int else None
-                    rec["error"]+=f": firmware selected mode {rec['actual_drive_mode']} instead of colour24"
+                    rec["error"]+=f": firmware selected mode {rec['actual_drive_mode']} instead of {'colour24' if s.mode=='colour24' else rec['refresh_requested']}"
                     if rec["reported_panel_temperature"] is not None: rec["error"]+=f" at panel temperature {rec['reported_panel_temperature']} °C"
                     rec["error"]+="; no image frames sent"
-                elif s.mode=="colour24" and type(err).__name__=="DriveModeTemperatureError":
+                elif (s.mode=="colour24" or rec.get("refresh_signature")) and type(err).__name__=="DriveModeTemperatureError":
                     lo,hi=getattr(err,"temp_min_c",None),getattr(err,"temp_max_c",None)
-                    rec["error"]+=": panel temperature outside Colour24 window"
+                    rec["error"]+=": panel temperature outside requested mode window" if s.mode!="colour24" else ": panel temperature outside Colour24 window"
                     if type(lo) is int and type(hi) is int: rec["error"]+=f" ({lo}–{hi} °C)"
                     rec["error"]+="; no image frames sent"
                 try:

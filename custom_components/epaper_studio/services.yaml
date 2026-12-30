@@ -53,7 +53,7 @@ page_control:
       required: true
       selector:
         select:
-          options: [open, start, previous, next, center, play, pause, exit, stop, resend]
+          options: [open, start, previous, next, center, play, pause, exit, stop, resend, strategy]
     collection:
       description: Collection ID from the Gallery or Recipes panel (for open or start).
       selector:
@@ -91,6 +91,11 @@ page_control:
       default: false
       selector:
         boolean:
+    strategy:
+      description: Text refresh strategy on open or strategy action. Partial falls back to full; Auto uses visually approved benchmark results only.
+      selector:
+        select:
+          options: [quality, fast, quick, experimental, partial, auto]
 show_recipe:
   name: Show recipe
   description: Save, paginate and show a Markdown or structured JSON recipe without a browser. Use # Title, ## Ingredients and ## Instructions.

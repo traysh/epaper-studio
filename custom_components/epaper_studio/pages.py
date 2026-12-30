@@ -16,6 +16,7 @@ from .pipeline import Settings
 from .recipes import parse_recipe, from_json, render, validate_font
 from .documents import parse_document, render_document
 from .colour24 import bodies, mode_header
+from .refresh import STRATEGIES, BENCHMARK_MODES, candidates
 
 _LOGGER=logging.getLogger(__name__)
 NATIVE=asdict(Settings(engine='native-png',dither='none'))
@@ -72,10 +73,11 @@ def hardware_info(config,temp):
     for body in bodies(config,0xae):
         try: m=mode_header(body)
         except ValueError: continue
-        if m.name in ('partialcool','colour24'):
+        if m.name in (*BENCHMARK_MODES,'partialcool','colour24'):
             modes.append({'name':m.name,'index':m.mode_index,'min':m.temp_min_c,'max':m.temp_max_c,
-                          'within_window':None if temp is None else m.temp_min_c<=temp<=m.temp_max_c})
-    return {'modes':modes,'partial_enabled':False,'partial_reason':'Pinned transport has no verified on-glass frame identity; full refresh only',
+                          'unrestricted':m.temp_policy==0 and m.temp_min_c==m.temp_max_c==0,
+                          'within_window':True if m.temp_policy==0 and m.temp_min_c==m.temp_max_c==0 else None if temp is None else m.temp_min_c<=temp<=m.temp_max_c})
+    return {'modes':modes,'partial_enabled':False,'partial_reason':'Partial unavailable: pinned transport has no verified on-glass frame identity',
             'refresh_policy':plan_refresh(None,b'',temp=temp),'flash':'Read-only probe available; no flash writes or action-table changes'}
 
 
@@ -91,7 +93,7 @@ class Pages:
     def __init__(self,studio,store):
         self.studio=studio; self.hass=studio.hass; self.store=store
         self.assets=Assets(self.hass.config.path('.storage','epaper_studio_pages_assets'))
-        self.data={'collections':{},'sessions':{},'buttons':{}}
+        self.data={'collections':{},'sessions':{},'buttons':{},'refresh_benchmarks':{}}
         self.lock=asyncio.Lock(); self.tasks=set(); self.closed=False; self.timer=None; self.unsubscribe=None
         self.due={}; self.last_press={}; self.errors={}
 
@@ -177,7 +179,7 @@ class Pages:
         return {'collections':[{**{k:v for k,v in c.items() if k not in ('pages','recipe','document')},'count':len(c['pages']),
                   'pages':[{'id':p['id'],'label':p['label'],'section':p.get('section'),'mode':p['settings']['mode']} for p in c['pages']]} for c in self.data['collections'].values()],
                 'session':self.data['sessions'].get(dev),'buttons':self.data['buttons'].get(dev,{}),'candidates':self.candidates(dev) if dev else [],
-                'hardware':hardware_info(cfg,temp) if cfg else {},'error':self.errors.get(dev),'bytes':self.assets.size(collect_records(self.data))}
+                'hardware':hardware_info(cfg,temp) if cfg else {},'benchmarks':self.data['refresh_benchmarks'].get(dev,[]),'error':self.errors.get(dev),'bytes':self.assets.size(collect_records(self.data))}
 
     def candidates(self,dev):
         from homeassistant.helpers import entity_registry as er
@@ -397,17 +399,18 @@ class Pages:
                 new['collections'][cid].pop('render_slot',None)
             await self.commit(new)
 
-    async def command(self,dev,action,cid=None,index=0,interval=300,shuffle=False,wait_seconds=0,fast=False):
+    async def command(self,dev,action,cid=None,index=0,interval=300,shuffle=False,wait_seconds=0,fast=False,strategy=None):
         if self.closed or self.lock.locked() or self.studio.bulk_busy or self.studio.jobs or self.studio.request_tasks: raise RuntimeError('Another image/page operation is active')
         self.studio.entry(dev)
         if type(wait_seconds) is not int or not 0<=wait_seconds<=300: raise ValueError('Thermal wait must be 0–300 seconds')
         if type(fast) is not bool: raise ValueError('Fast refresh must be boolean')
+        if strategy is not None and strategy not in STRATEGIES: raise ValueError('Invalid refresh strategy')
         async with self.lock:
             self.studio.bulk_busy=True
-            try: return await self._command(dev,action,cid,index,interval,shuffle,wait_seconds,fast)
+            try: return await self._command(dev,action,cid,index,interval,shuffle,wait_seconds,fast,strategy)
             finally: self.studio.bulk_busy=False
 
-    async def _command(self,dev,action,cid,index,interval,shuffle,wait_seconds,fast=False):
+    async def _command(self,dev,action,cid,index,interval,shuffle,wait_seconds,fast=False,strategy=None,benchmark_mode=None):
         new=copy.deepcopy(self.data); old=new['sessions'].get(dev); s=old
         if action=='stop':
             new['sessions'].pop(dev,None); await self.commit(new); self.due.pop(dev,None); return
@@ -419,10 +422,13 @@ class Pages:
             ret=None
             if c['kind'] in ('recipe','document') and old:
                 ret=old.get('return') if self.collection(old['collection'])['kind'] in ('recipe','document') else {**old,'playing':False,'return':None}
-            s={'collection':cid,'index':index,'playing':action=='start','interval':interval,'shuffle':shuffle,'return':ret,'confirmed':False,'fast':fast and c['kind'] in ('recipe','document'),'fast_count':0}
+            s={'collection':cid,'index':index,'playing':action=='start','interval':interval,'shuffle':shuffle,'return':ret,'confirmed':False,'fast':fast and c['kind'] in ('recipe','document'),'fast_count':0,'strategy':(strategy or ('fast' if fast else 'quality')) if c['kind'] in ('recipe','document') else 'quality'}
         else:
             if old is None: raise ValueError('Open a collection first')
             c=self.collection(old['collection']); n=len(c['pages']); s=copy.deepcopy(old)
+            if action=='strategy':
+                if c['kind'] not in ('recipe','document') or strategy is None: raise ValueError('Select a text refresh strategy')
+                s['strategy']=strategy; s['fast']=strategy=='fast'; new['sessions'][dev]=s; await self.commit(new); return s
             if action=='exit':
                 if not s.get('return'):
                     new['sessions'].pop(dev,None); await self.commit(new); return
@@ -469,8 +475,16 @@ class Pages:
         try:
             # Native FAST is opt-in for text only. Start from full, and periodically
             # refresh fully; never reuse HOLD codes or claim partial update.
-            use_fast=bool(s.get('fast') and c['kind'] in ('recipe','document') and old and old.get('confirmed') and old.get('collection')==s['collection'] and old.get('fast_count',0)<4 and action in ('next','previous','center'))
-            result=await self.studio.send(dev,data,Settings.parse(p['settings']),expected_frame=p.get('frame_sha256'),external=external,frozen_palette=p.get('palette_snapshot'),freeze_palette=True,page_managed=True,fast_refresh=use_fast)
+            selected=s.get('strategy','fast' if s.get('fast') else 'quality')
+            can_accelerate=bool(c['kind'] in ('recipe','document') and old and old.get('confirmed') and old.get('collection')==s['collection'] and old.get('fast_count',0)<4 and action in ('next','previous','center'))
+            use_fast=can_accelerate and selected=='fast'
+            kwargs={}
+            if benchmark_mode is not None:
+                kwargs['benchmark_mode']=benchmark_mode
+            elif can_accelerate and selected not in ('quality','fast'):
+                kwargs['refresh_strategy']=selected
+                if selected=='auto': kwargs['approved_refresh']=self.data['refresh_benchmarks'].get(dev,[])
+            result=await self.studio.send(dev,data,Settings.parse(p['settings']),expected_frame=p.get('frame_sha256'),external=external,frozen_palette=p.get('palette_snapshot'),freeze_palette=True,page_managed=True,fast_refresh=use_fast,**kwargs)
             if result.get('status')!='sent': raise RuntimeError('Page not confirmed')
         except BaseException:
             if old:
@@ -478,16 +492,71 @@ class Pages:
                 self.data['sessions'][dev]['confirmed']=False; self.data['sessions'][dev]['playing']=False
             raise
         s['confirmed']=True
-        s['fast_count']=old.get('fast_count',0)+1 if old and result.get('refresh_requested')=='fast' else 0
+        s['fast_count']=old.get('fast_count',0)+1 if old and result.get('refresh_requested') in ('fast','full_quick','faster_cool','faster_warm') else 0
         s['last_timing']=result.get('timing',{})
         s['last_refresh']=result.get('refresh_requested','full')
         s['last_refresh_fallback']=result.get('refresh_fallback')
+        s['last_refresh_actual']=result.get('refresh_actual')
+        s['last_refresh_signature']=result.get('refresh_signature')
+        s['last_panel_temperature']=result.get('reported_panel_temperature')
+        s['last_frame_sha256']=result.get('frame_sha256')
         new['sessions'][dev]=s
         try: await self.commit(new)
         except BaseException:
             if dev in self.data['sessions']: self.data['sessions'][dev].update(playing=False,confirmed=False)
             raise
         self.due[dev]=time.monotonic()+s['interval']; self.errors.pop(dev,None); return s
+
+    async def benchmark(self,dev,cid,mode):
+        """One explicit trial: full page 1, same page 2 in requested mode.
+
+        No unattended repeated refreshes. Record refusal/failure; no retry after
+        START. User must visually approve the result before Auto may use it.
+        """
+        if mode not in BENCHMARK_MODES: raise ValueError('Unsupported benchmark mode')
+        if self.closed or self.lock.locked() or self.studio.bulk_busy or self.studio.jobs or self.studio.request_tasks: raise RuntimeError('Another image/page operation is active')
+        async with self.lock:
+            c=self.collection(cid)
+            if c['kind'] not in ('recipe','document') or len(c['pages'])<2 or c['pages'][0]['source']==c['pages'][1]['source']:
+                raise ValueError('Benchmark requires two distinct text pages')
+            cfg=self.studio.entry(dev).runtime_data.device_config
+            temp=self.studio.temperature_snapshot(dev)['device_temperature']
+            # Cached declarations are hints only. May be incomplete; live send
+            # performs authoritative validation. Never use imported LUT config.
+            known=candidates(cfg,temp).get(mode)
+            if known is not None and not known.eligible: raise ValueError('Device sensor outside benchmark mode temperature window')
+            self.studio.bulk_busy=True
+            record={'id':uuid.uuid4().hex,'at':datetime.now(timezone.utc).isoformat(),'mode':mode,'collection':cid,
+                    'from_page':c['pages'][0]['id'],'to_page':c['pages'][1]['id'],'approved':False,'status':'failed','sensor_temperature':temp}
+            try:
+                try:
+                    await self._command(dev,'open',cid,0,300,False,0,strategy='quality')
+                    result=await self._command(dev,'next',cid,0,300,False,0,benchmark_mode=mode)
+                    record.update(status='sent',actual=result.get('last_refresh_actual'),signature=result.get('last_refresh_signature'),
+                                  panel_temperature=result.get('last_panel_temperature'),timing=result.get('last_timing',{}),frame_sha256=result.get('last_frame_sha256'))
+                    record['total_s']=record['timing'].get('total_s')
+                except Exception as err:
+                    record['error']=str(err)[:300]
+                new=copy.deepcopy(self.data); rows=new['refresh_benchmarks'].setdefault(dev,[]); rows.append(record); del rows[:-30]
+                await self.commit(new)
+                return record
+            finally: self.studio.bulk_busy=False
+
+    async def approve_benchmark(self,dev,rid,approved):
+        if type(approved) is not bool: raise ValueError('Approval must be boolean')
+        if self.lock.locked(): raise RuntimeError('Display busy')
+        async with self.lock:
+            new=copy.deepcopy(self.data)
+            rows=new['refresh_benchmarks'].get(dev,[])
+            row=next((x for x in rows if x['id']==rid),None)
+            if row is None or row.get('status')!='sent' or row.get('actual')!=row.get('mode') or not row.get('signature') or not row.get('total_s'):
+                raise ValueError('Only a confirmed named-mode trial can be approved')
+            # Latest explicit assessment supersedes earlier approvals of this mode.
+            for previous in rows:
+                if previous.get('mode')==row['mode']: previous['approved']=False
+            row['approved']=approved
+            await self.commit(new)
+            return row
 
     async def probe_flash(self,dev):
         """Only FLASH_INFO and FLASH_LIST, not even a preload arm. Return bounded raw replies."""

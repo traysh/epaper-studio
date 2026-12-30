@@ -142,3 +142,36 @@ def test_real_831_colour24_epd_recipe_wire_contract():
     p=profile(c);data=png(marker());r,actual=prepare(data,c,recipe_settings(p));mode,cal=resolve(c)
     assert actual.frames==pack_frames(indices(data),cal,mode.color_scheme) and len(actual.frames)==576000
     assert r['colour24_mode_index']==9
+
+
+@pytest.mark.parametrize('actual,passes,accepted',[(6,1,True),(0,1,False),(6,3,False)])
+def test_real_831_named_refresh_header_before_frames(actual,passes,accepted):
+    """Use actual upstream drive_write and parser, simulated BLE only."""
+    od=pytest.importorskip('opendisplay') if os.environ.get('REQUIRE_OPENDISPLAY')!='1' else __import__('opendisplay')
+    assert od.__version__=='8.3.1'
+    import asyncio
+    from opendisplay.device.drive_write import drive_write
+    from opendisplay.exceptions import DriveModeSubstitutedError,InvalidResponseError
+    from studio_under_test.refresh import candidates
+    from test_refresh import capture
+    m=candidates(capture(),27)['faster_warm'].mode
+    events=[];frame=b'\x11'*192000
+    class Channel:
+        async def write(self,data):
+            assert data[:3]==bytes((0,0x85,6)) and len(data)<32
+            events.append('start')
+        async def read(self,timeout):
+            events.append('ack');return bytes((0,0x85,actual,passes,27))
+    class Uploader:
+        async def send_data_chunks(self,data,progress):
+            assert data==frame and events==['start','ack'];events.append('frames');return True
+        async def await_refresh_complete(self):events.append('refresh')
+    async def run():
+        if accepted:
+            assert await drive_write(Uploader(),Channel(),m,frame,stream=None,refresh=od.RefreshMode.FULL)==27
+            assert events==['start','ack','frames','refresh']
+        else:
+            with pytest.raises((DriveModeSubstitutedError,InvalidResponseError)):
+                await drive_write(Uploader(),Channel(),m,frame,stream=None,refresh=od.RefreshMode.FULL)
+            assert events==['start','ack']
+    asyncio.run(run())

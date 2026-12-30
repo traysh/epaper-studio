@@ -784,3 +784,53 @@ def test_fast_refresh_native_api_and_timing(adapter,monkeypatch,eligible):
         assert 'after_transfer_callback_s' in result['timing']
         with pytest.raises(ValueError,match='managed native text'):await studio.send('d',b'data',Settings(),fast_refresh=True)
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('scenario',['quick','experimental','benchmark','partial','temperature','wrong-library','substituted','bad-frame','missing-benchmark'])
+def test_named_refresh_no_inline_and_no_retry(adapter,monkeypatch,scenario):
+    import hashlib
+    from contextlib import asynccontextmanager
+    from test_refresh import capture
+    async def run():
+        studio=adapter.Studio(Hass());runtime=types.SimpleNamespace(upload_task=None)
+        cfg=capture(); studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime,unique_id='address',data={})
+        studio.palette=lambda *a:None
+        studio.temperature_snapshot=lambda *a,**kw:{'device_temperature':31 if scenario in ('temperature','missing-benchmark') else 27,'device_temperature_entity':'sensor.test'}
+        frame=b'\x11'*192000;prepared=(frame,b'compressed',None);calls=[]
+        refresh=Enum('RefreshMode',{'FULL':0,'FAST':1})
+        @asynccontextmanager
+        async def transaction():
+            yield
+        async def legacy_send(payload,progress_callback):
+            calls.append(('legacy',payload));progress_callback(10,10)
+        async def drive_write(uploader,channel,mode,frames,*,stream,refresh,progress_callback):
+            calls.append(('named',mode.name,frames,stream,refresh))
+            if scenario=='substituted':
+                class DriveModeSubstitutedError(Exception): pass
+                err=DriveModeSubstitutedError();err.actual=0;err.temp_c=31;raise err
+            progress_callback(len(frames),len(frames));return 27
+        legacy=types.SimpleNamespace(upload_prepared_image=legacy_send,_transaction=transaction,_uploader=object(),_channel=object())
+        class Connection:
+            async def __aenter__(self):return types.SimpleNamespace(config=types.SimpleNamespace(cached=cfg),legacy=legacy)
+            async def __aexit__(self,*a):pass
+        od=types.ModuleType('opendisplay');od.__version__='8.3.2' if scenario=='wrong-library' else '8.3.1';od.connect=lambda **kw:Connection();od.RefreshMode=refresh
+        dw=types.ModuleType('opendisplay.device.drive_write');dw.drive_write=drive_write
+        monkeypatch.setitem(sys.modules,'opendisplay',od);monkeypatch.setitem(sys.modules,'opendisplay.device.drive_write',dw)
+        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'YWJj','sha256':'hash','frame_sha256':'invalid' if scenario=='bad-frame' else hashlib.sha256(frame).hexdigest()},prepared))
+        s=Settings(engine='native-png',dither='none')
+        kw={'benchmark_mode':'faster_warm'} if scenario in ('benchmark','missing-benchmark') else {'refresh_strategy':'partial' if scenario=='partial' else 'experimental' if scenario=='experimental' else 'quick'}
+        if scenario in ('substituted','bad-frame','missing-benchmark'):
+            with pytest.raises(RuntimeError):await studio.send('d',b'data',s,page_managed=True,**kw)
+            assert len(calls)==(1 if scenario=='substituted' else 0)
+        else:
+            result=await studio.send('d',b'data',s,page_managed=True,**kw)
+            if scenario in ('quick','experimental','benchmark'):
+                expected='full_quick' if scenario=='quick' else 'faster_warm'
+                assert calls==[('named',expected,frame,None,refresh.FULL)]
+                assert result['refresh_requested']==result['refresh_actual']==expected
+                assert result['reported_panel_temperature']==27 and result['refresh_signature']
+            else:
+                assert calls==[('legacy',prepared)] and result['refresh_requested']=='full' and result['refresh_fallback']
+                assert 'refresh_actual' not in result
+        assert runtime.upload_task is None and not studio.jobs
+    asyncio.run(run())

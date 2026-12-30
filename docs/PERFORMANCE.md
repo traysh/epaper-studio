@@ -37,3 +37,7 @@ Measured render logs: six-colour 807 ms, 24 + refinement 1836 ms. Full browser/H
 
 ### v0.3.5 recipe layout (offline)
 Synthetic 15 ingredient lines and 20 steps, repeated Portuguese text, DejaVu, 800×480, same process environment, cold process per run. Previous renderer: 8 pages; 0.320/0.454/0.304 s. New renderer: 6 pages; 0.362/0.252/0.450 s. Fewer pages, not evidence of faster per-page physical refresh. No real Atkinson assets or hardware available here. Timings added to managed session and experiment records; total includes recording the experiment but excludes final collection-session persistence and UI thumbnails. Callback boundary is approximate; upload+refresh includes BLE transport and firmware acknowledgment. Run actual HA measurements before further transport changes.
+
+### Physical page change baseline (user report, v0.3.5)
+
+Full ~39 s. Fast requested: 28.358 s total, connect 4.06 s, prepare 0.21 s, upload + refresh 24.023 s, callback transfer 1.764 s, after callback 22.259 s. The callback is not an optical sensor; the last phase also includes protocol completion. Fast improved total by ~27%, but was still impractical. v0.3.6 benchmark compares identical page transitions and records confirmed mode when available; named trials intentionally use uncompressed transport for header-only mode confirmation. No physical time improvement is established yet.
