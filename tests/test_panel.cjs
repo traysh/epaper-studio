@@ -172,3 +172,8 @@ test('action-rendered documents are visible in Recipes and use document navigati
 test('refresh discards stale preview when recurring render replaces a slot',async()=>{
   const p=panel();p.tab='recipes';p.pagePreview={collection:'doc',pageId:'old',image:'oldpng'};p.pageCollection='doc';p.refreshThumbnails=async()=>{};p.rpc=async()=>({collections:[{id:'doc',kind:'document',name:'Shopping list',count:1,pages:[{id:'new',label:'Text',mode:'full'}]}]});await p.refreshPages();assert.equal(p.pagePreview,null);
 });
+
+test('Recipes offers classic default and retains explicit Atkinson selection after rerender',()=>{
+ const p=panel();p.tab='recipes';p.render();assert.match(p.shadowRoot.innerHTML,/id="recipefont"/);assert.match(p.shadowRoot.innerHTML,/value="classic" selected/);
+ p.recipeFont='atkinson';p.render();assert.match(p.shadowRoot.innerHTML,/value="atkinson" selected/);assert.match(p.shadowRoot.innerHTML,/Atkinson Hyperlegible Next/);
+});

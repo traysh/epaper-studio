@@ -12,7 +12,8 @@ jobs:
         with:
           node-version: '22'
       - run: pip install pillow pytest numpy
-      - run: python -m pytest -q
+      - run: python tools/prepare_fonts.py
+      - run: REQUIRE_FONTS=1 python -m pytest -q
       - run: python -m compileall -q custom_components
       - run: node --check custom_components/epaper_studio/frontend/panel.js
       - run: node --test tests/test_panel.cjs tests/test_epd_engine.mjs
@@ -47,4 +48,5 @@ jobs:
         with:
           python-version: '3.14'
       - run: pip install 'homeassistant==2026.12.3' pytest numpy
+      - run: python tools/prepare_fonts.py
       - run: python tests/ha_action_contract.py

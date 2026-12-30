@@ -101,3 +101,6 @@ Open Gallery on a fresh page before creating any album. Verify Create album and 
    overriding firmware. Confirm no raw image payload in recorder/state.
 6. Run HA contract CI, full unit suites and browser smoke; validate actual entity
    creation, actions and physical display on HA before claiming complete support.
+
+### v0.3.4 typography
+Prepare official assets with `python tools/prepare_fonts.py` before release; `REQUIRE_FONTS=1 python -m pytest -q tests/test_fonts.py` must pass. Compare both typefaces in normal and large layout, using Portuguese/Swedish accents, decomposed Unicode and `½ ¼ ¾ °C µg`. Verify page boundaries, contrast and absence of squares, then send both to the panel. Verify font selection is retained through the UI and action metadata. Existing stored pages must not change until explicitly regenerated. Run previous full regression suite.

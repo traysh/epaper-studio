@@ -33,7 +33,7 @@ async def perform_render(studio,data,kind,read_image=None):
             if not isinstance(image,bytes) or not 0<len(image)<=MAX_IMAGE: raise ValueError('Image exceeds 5 MiB or is empty')
             cid=await studio.pages.render_action_image(dev,image,label,s,data.get('slot'))
         else:
-            cid=await studio.pages.render_action_document(dev,text=data.get('markdown') if kind=='recipe' else data.get('text'),raw=data.get('recipe'),title=data.get('title'),large=data.get('large',False),slot=data.get('slot'),recipe=kind=='recipe')
+            cid=await studio.pages.render_action_document(dev,text=data.get('markdown') if kind=='recipe' else data.get('text'),raw=data.get('recipe'),title=data.get('title'),large=data.get('large',False),slot=data.get('slot'),recipe=kind=='recipe',font_style=data.get('font','classic'))
         result=studio.pages.render_receipt(cid)|{'device_id':dev,'shown':False}
         if data.get('show',False):
             studio.bulk_busy=False
@@ -53,8 +53,8 @@ def register_actions(hass,media_bytes):
     from homeassistant.helpers.selector import MediaSelector,MediaSelectorConfig
     shared={vol.Required('device_id'):cv.string,vol.Optional('slot'):cv.string,vol.Optional('show',default=False):bool}
     image_schema=vol.Schema(shared|{vol.Exclusive('image','image_source'):MediaSelector(MediaSelectorConfig(accept=['image/*'])),vol.Exclusive('camera_entity','image_source'):cv.entity_id,vol.Optional('title'):cv.string,vol.Optional('preset',default='baseline'):cv.string,vol.Optional('settings',default={}):dict})
-    recipe_schema=vol.Schema(shared|{vol.Exclusive('markdown','recipe_input'):cv.string,vol.Exclusive('recipe','recipe_input'):dict,vol.Optional('large',default=False):bool})
-    text_schema=vol.Schema(shared|{vol.Required('text'):cv.string,vol.Optional('title'):cv.string,vol.Optional('large',default=False):bool})
+    recipe_schema=vol.Schema(shared|{vol.Exclusive('markdown','recipe_input'):cv.string,vol.Exclusive('recipe','recipe_input'):dict,vol.Optional('large',default=False):bool,vol.Optional('font',default='classic'):vol.In(('classic','atkinson'))})
+    text_schema=vol.Schema(shared|{vol.Required('text'):cv.string,vol.Optional('title'):cv.string,vol.Optional('large',default=False):bool,vol.Optional('font',default='classic'):vol.In(('classic','atkinson'))})
     async def get_studio(call):
         if call.context.user_id:
             user=await hass.auth.async_get_user(call.context.user_id)

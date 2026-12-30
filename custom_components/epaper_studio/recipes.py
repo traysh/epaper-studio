@@ -1,8 +1,11 @@
 """Bounded editorial recipe renderer. Native RGB inks, no external fonts or network."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 import io
 import re
+import unicodedata
+from pathlib import Path
+from functools import lru_cache
 from PIL import Image, ImageDraw, ImageFont
 
 W,H=800,480
@@ -21,7 +24,7 @@ class Recipe:
 def parse_recipe(text):
     if not isinstance(text,str) or not 1<=len(text)<=16000: raise ValueError('Recipe must contain 1–16000 characters')
     title=''; ingredients=[]; steps=[]; meta=[]; section=meta; language='en'; table=None
-    for line in text.splitlines():
+    for line in normalize(text).splitlines():
         line=line.strip()
         if not line: continue
         if line.startswith('# ' ) and not title: title=line[2:].strip(); continue
@@ -81,13 +84,39 @@ def from_json(raw):
     return Recipe(title,tuple(lines),tuple(steps),meta,language)
 
 
-def font(size,bold=False,serif=False):
-    # Use fonts already installed on the host; Pillow's scalable default is portable.
-    candidates=['DejaVuSerif-Bold.ttf'] if serif else ['DejaVuSans-Bold.ttf' if bold else 'DejaVuSans.ttf']
-    for name in candidates:
-        try: return ImageFont.truetype(name,size)
-        except OSError: pass
-    return ImageFont.load_default(size=size)
+FONT_STYLES=('classic','atkinson')
+FONT_DIR=Path(__file__).with_name('fonts')
+
+
+def normalize(text):
+    return unicodedata.normalize('NFC',text)
+
+
+def validate_font(style):
+    if style not in FONT_STYLES: raise ValueError('Font must be classic or atkinson')
+    return style
+
+
+@lru_cache(maxsize=32)
+def font(size,bold=False,serif=False,style='classic'):
+    validate_font(style)
+    name=('DejaVuSerif-Bold.ttf' if serif else 'DejaVuSans-Bold.ttf' if bold else 'DejaVuSans.ttf')
+    if style=='atkinson' and not serif:
+        name='AtkinsonHyperlegibleNext.ttf'
+    path=FONT_DIR/name
+    try:
+        # Prefer release assets. Only the exact classic system face is accepted
+        # for developer installations; never fall back to Pillow's limited font.
+        f=ImageFont.truetype(str(path) if path.is_file() else name,size)
+        if name=='AtkinsonHyperlegibleNext.ttf':
+            f.set_variation_by_axes([700 if bold else 500])
+        return f
+    except (OSError,ValueError) as err:
+        raise ValueError(f'Font {name} unavailable or invalid; install the official font assets before publishing (tools/prepare_fonts.py)') from err
+
+
+def recipe_nfc(recipe):
+    return replace(recipe,title=normalize(recipe.title),ingredients=tuple(map(normalize,recipe.ingredients)),steps=tuple(map(normalize,recipe.steps)),meta=normalize(recipe.meta))
 
 
 def wrap(text,f,width):
@@ -108,9 +137,10 @@ def wrap(text,f,width):
     return lines
 
 
-def paginate(recipe,large=False):
+def paginate(recipe,large=False,font_style="classic"):
     """Each entry is a (section, columns) tuple; long steps continue, numbered."""
-    f=font(29 if large else 22); row=39 if large else 29
+    recipe=recipe_nfc(recipe)
+    f=font(29 if large else 22,style=font_style); row=39 if large else 29
     maxlines=7 if large else 10
     def entries(items,width,numbered=False):
         out=[]
@@ -132,17 +162,19 @@ def paginate(recipe,large=False):
     return pages
 
 
-def render(recipe,large=False):
-    pages=paginate(recipe,large); output=[]
-    titlefont=font(38,True,True); small=font(16,True); body=font(29 if large else 22); row=39 if large else 29
+def render(recipe,large=False,font_style="classic"):
+    recipe=recipe_nfc(recipe)
+    pages=paginate(recipe,large,font_style); output=[]
+    def face(size,bold=False,serif=False): return font(size,bold,serif,font_style)
+    titlefont=face(38,True,True); small=face(16,True); body=face(29 if large else 22); row=39 if large else 29
     titles=wrap(recipe.title,titlefont,748)
     if len(titles)>2: raise ValueError('Title needs more than two lines; shorten it')
     # Two-line title uses a smaller, still legible header (not body text).
     if len(titles)>1:
-        titlefont=font(29,True,True); titles=wrap(recipe.title,titlefont,748)
+        titlefont=face(29,True,True); titles=wrap(recipe.title,titlefont,748)
         if len(titles)>2: raise ValueError('Title too long for header')
     # Metadata is never silently cropped; put excess in an introductory page.
-    meta=wrap(recipe.meta,font(17),635) if recipe.meta else []
+    meta=wrap(recipe.meta,face(17),635) if recipe.meta else []
     if len(meta)>1:
         chunks=[meta[i:i+10] for i in range(0,len(meta),10)]
         pages=[('notes',[c]) for c in chunks]+pages; meta=[]
@@ -150,6 +182,7 @@ def render(recipe,large=False):
     labels={'ingredients':'INGREDIENTES','steps':'PREPARO','notes':'INFORMAÇÕES','both':'RECEITAS'} if recipe.language=='pt' else {'ingredients':'INGREDIENTS','steps':'INSTRUCTIONS','notes':'NOTES','both':'RECIPES'}
     for i,(section,cols) in enumerate(pages):
         im=Image.new('RGB',(W,H),WHITE); d=ImageDraw.Draw(im)
+        if font_style=='atkinson': d.fontmode='1'
         d.text((26,8),labels['both'],font=small,fill=RED)
         for n,t in enumerate(titles): d.text((26,26+n*30),t,font=titlefont,fill=BLACK)
         d.line((26,97,774,97),fill=BLACK,width=2)
@@ -161,19 +194,19 @@ def render(recipe,large=False):
             d.text((x,112),head,font=small,fill=RED)
             for j,line in enumerate(lines):
                 y=141+j*(29 if section=='notes' else row)
-                f=font(17) if section=='notes' else body
+                f=face(17) if section=='notes' else body
                 ingredient=section=='ingredients' or (section=='both' and x==26)
                 match=re.match(r'^(\d+(?:[.,/–-]\d+)*(?:\s*(?:g|kg|ml|l|mg|tsp|tbsp))?)(\s+.*)$',line,re.I) if ingredient else None
                 if match:
-                    bold=font(29 if large else 22,True)
+                    bold=face(29 if large else 22,True)
                     span=bold.getlength(match[1])+f.getlength(match[2])
                     width=260 if section=='both' else 740 if large else 355
                     if span<=width:
                         d.text((x,y),match[1],font=bold,fill=BLACK); d.text((x+bold.getlength(match[1]),y),match[2],font=f,fill=BLACK); continue
                 d.text((x,y),line,font=f,fill=BLACK)
         d.line((26,440,774,440),fill=BLACK,width=1)
-        if meta: d.text((26,449),meta[0],font=font(17),fill=BLACK)
-        d.text((774,449),f'{i+1} / {len(pages)}',font=font(17),fill=BLACK,anchor='ra')
+        if meta: d.text((26,449),meta[0],font=face(17),fill=BLACK)
+        d.text((774,449),f'{i+1} / {len(pages)}',font=face(17),fill=BLACK,anchor='ra')
         # Binarize antialiased glyph coverage; only nominal native inks.
         im=im.quantize(palette=_palette(),dither=Image.Dither.NONE).convert('RGB')
         buf=io.BytesIO(); im.save(buf,format='PNG'); output.append((section,buf.getvalue()))

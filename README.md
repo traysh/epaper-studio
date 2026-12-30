@@ -254,3 +254,9 @@ arbitrary HTML or full Markdown. Text documents appear with recipes; the center
 button returns to the first page. Existing recipe pagination stays unchanged.
 The Home Assistant action contract test runs separately under Python 3.14 and
 HA 2026.12.3 in CI. Physical testing remains necessary.
+
+## v0.3.4 — typography and Unicode
+
+Select **Typeface** in Recipes: Classic — DejaVu (default, compatible with prior layouts) or Atkinson Hyperlegible Next (medium body, bold labels, native 1-bit glyph rasterization). Serif headings are retained. For `render_recipe`, `render_text` and `show_recipe`, optionally set `font: atkinson` or `font: classic`. Existing cached pages must be regenerated to correct old missing glyphs. No runtime network downloads. No changes to images or BLE.
+
+**Release preparation:** this source bundle does not contain font binaries. Before tagging a release, run `python tools/prepare_fonts.py` with Pillow installed. This obtains the official DejaVu 2.37 archive (verified SHA-256) and Atkinson Hyperlegible Next at pinned upstream commit `7925f50f649b3813257faf2f4c0b381011f434f1`, verifies the fonts and copies their licenses. Run `REQUIRE_FONTS=1 python -m pytest -q tests/test_fonts.py`, then commit the generated `custom_components/epaper_studio/fonts/` directory and tag the release. All assets must be present in the release tree; no OS font installations required by HA. CI requires the real fonts; source-only local tests skip unavailable Atkinson tests. The original source bundle has intentionally no v0.3.4 release tag until assets are provisioned.

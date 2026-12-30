@@ -13,7 +13,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from .assets import Assets, MAX_DISK
 from .pipeline import Settings
-from .recipes import parse_recipe, from_json, render
+from .recipes import parse_recipe, from_json, render, validate_font
 from .documents import parse_document, render_document
 from .colour24 import bodies, mode_header
 
@@ -222,19 +222,20 @@ class Pages:
             if cached: p['page_original']=await self.studio.io(self.assets.put,data)
             new=copy.deepcopy(self.data); new['collections'][cid]['pages'].append(p); new['collections'][cid].pop('render_slot',None); await self.commit(new); return p['id']
 
-    async def create_recipe(self,text=None,raw=None,large=False):
+    async def create_recipe(self,text=None,raw=None,large=False,font_style="classic"):
+        validate_font(font_style)
         if type(large) is not bool: raise ValueError('Invalid layout')
         if (text is None)==(raw is None): raise ValueError('Provide Markdown or structured JSON')
         recipe=parse_recipe(text) if text is not None else from_json(raw)
         async with self.lock:
             if len(self.data['collections'])>=100: raise ValueError('Collection limit reached')
-            images=await self.studio.process(render,recipe,large)
+            images=await self.studio.process(render,recipe,large,font_style)
             if len(collect_records(self.data))+len(images)>LIMIT: raise ValueError('Page limit reached')
             pages=[]
             for i,(section,png) in enumerate(images):
                 ref=await self.studio.io(self.assets.put,png)
                 pages.append({'id':uuid.uuid4().hex,'label':f'{i+1} · {section}','section':section,'settings':NATIVE.copy(),'source':ref,'preview':ref})
-            cid=uuid.uuid4().hex; new=copy.deepcopy(self.data); new['collections'][cid]={'id':cid,'name':recipe.title,'kind':'recipe','pages':pages,'recipe':asdict(recipe),'large':large}; await self.commit(new); return cid
+            cid=uuid.uuid4().hex; new=copy.deepcopy(self.data); new['collections'][cid]={'id':cid,'name':recipe.title,'kind':'recipe','pages':pages,'recipe':asdict(recipe),'large':large,'font':font_style}; await self.commit(new); return cid
 
     def _render_destination(self,kind,dev,slot):
         # Only action-owned collections can be replaced. A named slot is scoped
@@ -288,8 +289,9 @@ class Pages:
             await self.commit(self._replace_render(cid,record))
             return cid
 
-    async def render_action_document(self,dev,*,text=None,raw=None,title=None,large=False,slot=None,recipe=False):
+    async def render_action_document(self,dev,*,text=None,raw=None,title=None,large=False,slot=None,recipe=False,font_style="classic"):
         """Server-side text/recipe action, same bounded library as the panel."""
+        validate_font(font_style)
         if type(large) is not bool: raise ValueError('Invalid layout')
         d=self.studio.entry(dev).runtime_data.device_config.displays[0]
         if (d.pixel_width,d.pixel_height)!=(800,480) or int(d.color_scheme) not in (4,8):
@@ -297,9 +299,9 @@ class Pages:
         if recipe:
             if (text is None)==(raw is None): raise ValueError('Provide Markdown or structured JSON')
             parsed=parse_recipe(text) if text is not None else from_json(raw)
-            name=parsed.title; kind='recipe'; fn=render; args=(parsed,large)
+            name=parsed.title; kind='recipe'; fn=render; args=(parsed,large,font_style)
         else:
-            name,lines=parse_document(text,title); kind='document'; fn=render_document; args=(name,lines,large)
+            name,lines=parse_document(text,title); kind='document'; fn=render_document; args=(name,lines,large,font_style)
         async with self.lock:
             cid=self._render_destination(kind,dev,slot)
             images=await self.studio.process(fn,*args)
@@ -307,7 +309,7 @@ class Pages:
             for i,(section,png) in enumerate(images):
                 ref=await self.studio.io(self.assets.put,png)
                 pages.append({'id':uuid.uuid4().hex,'label':f'{i+1} · {section}','section':section,'settings':NATIVE.copy(),'source':ref,'preview':ref,'device_id':dev})
-            record={'id':cid,'name':name,'kind':kind,'pages':pages,'large':large,'render_device':dev,'render_slot':slot,'rendered_at':datetime.now(timezone.utc).isoformat()}
+            record={'id':cid,'name':name,'kind':kind,'pages':pages,'large':large,'font':font_style,'render_device':dev,'render_slot':slot,'rendered_at':datetime.now(timezone.utc).isoformat()}
             if recipe: record['recipe']=asdict(parsed)
             else: record['document']=text
             await self.commit(self._replace_render(cid,record))

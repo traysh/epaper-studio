@@ -103,6 +103,12 @@ show_recipe:
       description: Object with title, ingredients, steps, optional servings, target_servings and meta.
       selector:
         object:
+    font:
+      description: Classic DejaVu or Atkinson Hyperlegible Next (medium body and bold headings).
+      default: classic
+      selector:
+        select:
+          options: [classic, atkinson]
     large:
       default: false
       selector:
@@ -165,6 +171,12 @@ render_recipe:
       description: Structured recipe object with title, ingredients, steps and optional meta, servings, target_servings and language.
       selector:
         object:
+    font:
+      description: Classic DejaVu or Atkinson Hyperlegible Next (medium body and bold headings).
+      default: classic
+      selector:
+        select:
+          options: [classic, atkinson]
     large:
       default: false
       selector:
@@ -195,6 +207,12 @@ render_text:
       selector:
         text:
           multiline: true
+    font:
+      description: Classic DejaVu or Atkinson Hyperlegible Next (medium body and bold headings).
+      default: classic
+      selector:
+        select:
+          options: [classic, atkinson]
     large:
       default: false
       selector:
