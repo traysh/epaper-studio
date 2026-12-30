@@ -1,0 +1,6 @@
+EPDOptimize 1.4.2 — https://github.com/paperlesspaper/epdoptimize
+Source commit eda85887d87378850bc332b0b4d39e35e2f48ea5
+Supplied npm archive SHA256 591317598c65bcefc835b56686fdc4ab8c58bd8920d362d2229480a43e984e81
+Unmodified ESM distribution and its assets/maps. Apache-2.0. Bundled RgbQuant.js
+MIT license at https://github.com/alexharris/RgbQuant.js/blob/aea71c78f0c850de91af8e2982ac3306fc3c47e2/LICENSE
+Source maps include bundled source; no external runtime downloads are needed.

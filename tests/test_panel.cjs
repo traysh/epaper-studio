@@ -72,3 +72,30 @@ test('prepared PNG resets destructive processing and invalidates preview',()=>{
 test('send carries preview hash; processing changes invalidate it',async()=>{
   const p=panel();p.rpc=async()=>state([d]);await p.refresh();p.source='photo';p.previewFrame='a'.repeat(64);assert.equal(p.args(true).expected_frame,p.previewFrame);p.change('exposure',1.2);assert.equal(p.args(true).expected_frame,undefined);
 });
+
+const validHash='a'.repeat(64);
+function mockEpd(p){
+  p.epdSourceFrom('iVBOR-source','image/png','photo.png');
+  p.loadEpd=async()=>({renderPhoto:async()=>({device_png:'device',preview:'estimate',reference:'reference',metadata:{version:'1.4.2'},reasons:[]})});
+}
+test('EPDOptimize browser engine uses verified PNG only; comparison uses same fitted source',async()=>{
+  const p=panel(),calls=[];p.rpc=async(op,args)=>{calls.push([op,args]);if(op==='state')return state([d]);return {preview:'server',frame_sha256:validHash}};await p.refresh();mockEpd(p);p.tab='epd';p.render();assert.match(p.shadowRoot.innerHTML,/EPDOptimize 1.4.2/);assert.match(p.shadowRoot.innerHTML,/id="epdsend" class="primary" disabled/);
+  await p.renderEpd();assert.equal(calls.at(-1)[1].image,'device');assert.equal(calls.at(-1)[1].settings.engine,'native-png');assert.equal(calls.at(-1)[1].settings.dither,'none');
+  const args=p.epdSendArgs();assert.equal(args.image,'device');assert.equal(args.expected_frame,validHash);assert.equal(args.external.source,'iVBOR-source');
+  await p.compareEpd();assert.equal(calls.at(-1)[1].image,'reference');assert.equal(calls.at(-1)[1].settings.fit,'stretch');assert.equal(p.epdSendArgs(true).image,'reference');
+  p.epdSettings.preset='vivid';assert.throws(()=>p.epdSendArgs(),/Render and validate/);
+});
+test('EPDOptimize offline can render but never send; absent server hash fails closed',async()=>{
+  const p=panel();p.rpc=async(op)=>op==='state'?state():{preview:'server'};await p.refresh();mockEpd(p);await assert.rejects(p.renderEpd(),/did not validate/);assert.equal(p.epdResult,null);
+  p.rpc=async()=>({preview:'server',frame_sha256:validHash});await p.renderEpd();assert.throws(()=>p.epdSendArgs(),/real loaded/);
+});
+test('changing device, source, or selected calibration invalidates prepared EPD frame',async()=>{
+  const p=panel();p.rpc=async(op)=>op==='state'?state([d]):{preview:'server',frame_sha256:validHash};await p.refresh();mockEpd(p);
+  p.info.palettes={test:{device_id:'d1',mode:'full',rgb:[[0,0,0],[250,250,250],[250,250,0],[250,0,0],[0,0,250],[0,250,0]]}};p.epdSettings.palette='custom:test';await p.renderEpd();assert.ok(p.epdCurrent());p.info.palettes.test.rgb[0][0]=1;assert.equal(p.epdCurrent(),false);
+  await p.renderEpd();p.epdSourceFrom('other','image/jpeg','other');assert.equal(p.epdCurrent(),false);
+  await p.renderEpd();p.device='';assert.equal(p.epdCurrent(),false);
+});
+test('exact experiment replay requires fresh frame hash and drops provenance on edit',async()=>{
+  const p=panel();p.rpc=async()=>state([d]);await p.refresh();p.source='saved png';p.settings={...p.settings,engine:'native-png',dither:'none'};p.replayExternal={source:'photo',metadata:{version:'1.4.2'}};
+  assert.throws(()=>p.args(true),/saved EPDOptimize PNG/);p.previewFrame=validHash;assert.equal(p.args(true).external.source,'photo');p.change('engine','native');assert.equal(p.args(true).external,undefined);
+});

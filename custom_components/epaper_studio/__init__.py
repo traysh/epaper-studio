@@ -13,6 +13,7 @@ from homeassistant.helpers.selector import MediaSelector, MediaSelectorConfig
 from .const import DOMAIN, PANEL_PATH, VERSION, MAX_IMAGE
 from .pipeline import Settings, PRESETS, decode64, swatches
 from .studio import Studio
+from .external import parse_external
 
 _LOGGER=logging.getLogger(__name__)
 CONFIG_SCHEMA=cv.config_entry_only_config_schema(DOMAIN)
@@ -38,7 +39,10 @@ async def rpc(hass,connection,msg):
         if op=="state": result=studio.public_state()
         elif op=="preview": result=await studio.preview(a.get("device_id"),decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"))
         elif op=="compare": result=await studio.compare(a.get("device_id"),decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"))
-        elif op=="send_start": result=studio.start_send(a["request_id"],a["device_id"],decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"),a.get("expected_frame"))
+        elif op=="send_start":
+            settings=Settings.parse(a.get("settings"))
+            external=parse_external(a.get("external"),settings,a.get("expected_frame"))
+            result=studio.start_send(a["request_id"],a["device_id"],decode64(a["image"]),settings,a.get("temperature"),a.get("expected_frame"),external=external)
         elif op=="send_status": result=studio.send_status(a["request_id"])
         elif op=="sent_preview": result=await studio.sent_preview(a["request_id"])
         elif op=="send": result=await studio.send(a["device_id"],decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"),expected_frame=a.get("expected_frame"))
@@ -73,7 +77,11 @@ async def rpc(hass,connection,msg):
 async def async_setup(hass,config):
     websocket_api.async_register_command(hass,rpc)
     path=Path(__file__).parent / "frontend" / "panel.js"
-    await hass.http.async_register_static_paths([StaticPathConfig(PANEL_PATH,str(path),False)])
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(PANEL_PATH,str(path),False),
+        StaticPathConfig("/epaper_studio/epd-engine-v0.2.0.mjs",str(path.parent/"epd-engine-v0.2.0.mjs"),False),
+        StaticPathConfig("/epaper_studio/epdoptimize-1.4.2",str(path.parent/"epdoptimize-1.4.2"),True),
+    ])
     return True
 
 SERVICE_SCHEMA=vol.Schema({vol.Required("device_id"):cv.string,vol.Required("image"):MediaSelector(MediaSelectorConfig(accept=["image/*"])),vol.Optional("preset",default="baseline"):cv.string,vol.Optional("settings",default={}):dict,vol.Optional("temperature"):vol.Coerce(float),vol.Optional("temperature_entity"):cv.entity_id})

@@ -111,3 +111,23 @@ def test_real_831_comparison_metrics_with_indexed_preview():
     result,frame=prepare(swatches(80,48),offline_spectra_config(),Settings(),score=True)
     assert result['metrics']['mean_delta_e76_blur2']>=0
     assert len(frame[0])==192000
+
+
+def test_real_831_epdoptimize_png_matches_native_encoder(tmp_path):
+    """The actual compiled EPDOptimize output must encode to identical wire bytes
+    as the upstream native no-dither/ideal palette path. No BLE or mocks."""
+    od=pytest.importorskip('opendisplay') if os.environ.get('REQUIRE_OPENDISPLAY')!='1' else __import__('opendisplay')
+    import subprocess,shutil
+    from pathlib import Path
+    from studio_under_test.pipeline import offline_spectra_config
+    if not shutil.which('node'):
+        if os.environ.get('REQUIRE_OPENDISPLAY')=='1':pytest.fail('Node is required for the EPDOptimize wire-contract test')
+        pytest.skip('Node required')
+    root=Path(__file__).resolve().parents[1]
+    subprocess.run(['node','--test','--test-name-pattern=full 800x480 output',str(root/'tests/test_epd_engine.mjs')],cwd=root,env={**os.environ,'EPD_VECTOR_DIR':str(tmp_path)},check=True,capture_output=True,timeout=30)
+    data=(tmp_path/'device.png').read_bytes();cfg=offline_spectra_config()
+    expected=od.prepare_image(Image.open(io.BytesIO(data)),config=cfg,dither_mode=od.DitherMode('none'),use_measured_palettes=False)
+    result,actual=prepare(data,cfg,Settings(engine='native-png',dither='none'))
+    assert len(actual[0])==192000 and actual[0]==expected[0]
+    import hashlib
+    assert result['frame_sha256']==hashlib.sha256(actual[0]).hexdigest()

@@ -14,6 +14,7 @@ from homeassistant.helpers.storage import Store
 from .const import DOMAIN, VERSION, HISTORY_LIMIT
 from .assets import Assets, MAX_DISK, FIELDS, JSON_FIELDS
 from .pipeline import Settings, PRESETS, prepare, load_image, validate_palette, validate_palette24, decode64, offline_spectra_config
+from .external import prepare_external_original
 from .colour24 import diagnostic_snapshot, is_panel35, resolve as resolve_colour24, validate_readback, imported_config
 
 
@@ -200,10 +201,18 @@ class Studio:
         _,p=self.palette_record(s,device_id)
         return (p if s.mode=="colour24" else p["rgb"]) if p else None
 
+    @staticmethod
+    def history_summary(h):
+        summary={k:v for k,v in h.items() if k not in FIELDS and k!="external_render"}
+        if h.get("external_render"):
+            meta=h["external_render"]
+            summary["external_render"]={"version":meta.get("version"),"settings":{"preset":meta.get("settings",{}).get("preset")}}
+        return summary
+
     def public_state(self):
         devices, diagnostics = self.discovery()
         temperatures={d["id"]:self.temperature_snapshot(d["id"]) for d in devices}
-        return {"devices":devices,"temperatures":temperatures,"discovery":diagnostics,"presets":PRESETS|self.data["presets"],"palettes":self.data["palettes"],"history":[{k:v for k,v in h.items() if k not in FIELDS} for h in self.data["history"]],"library":version("py-opendisplay"),"version":VERSION,"jobs":self.jobs,"history_bytes":self.assets.size(self.data["history"]),"temperature_sources":dict(self.data["temperature_sources"]),"colour24_profiles":{k:{j:v for j,v in p.items() if j!="display_packets"} for k,p in self.data["colour24_profiles"].items()}}
+        return {"devices":devices,"temperatures":temperatures,"discovery":diagnostics,"presets":PRESETS|self.data["presets"],"palettes":self.data["palettes"],"history":[self.history_summary(h) for h in self.data["history"]],"library":version("py-opendisplay"),"version":VERSION,"jobs":self.jobs,"history_bytes":self.assets.size(self.data["history"]),"temperature_sources":dict(self.data["temperature_sources"]),"colour24_profiles":{k:{j:v for j,v in p.items() if j!="display_packets"} for k,p in self.data["colour24_profiles"].items()}}
 
     @staticmethod
     def validate_temperature(value):
@@ -393,8 +402,8 @@ class Studio:
                 settings["palette24" if saved.get("mode")=="colour24" else "palette"]=name
             elif settings.get("palette") or settings.get("palette24"):
                 raise ValueError("This experiment has no frozen palette; cannot faithfully replay it")
-            detail=await self.io(self.assets.hydrate,rec,("source","original","preview"))
-            return {"source":detail.get("source"),"original":detail.get("original"),"original_mime":detail.get("original_mime","image/png"),"preview":detail.get("preview"),"settings":settings,"device_id":rec["device_id"]}
+            detail=await self.io(self.assets.hydrate,rec,("source","original","preview","external_source"))
+            return {"source":detail.get("source"),"original":detail.get("original"),"original_mime":detail.get("original_mime","image/png"),"preview":detail.get("preview"),"settings":settings,"device_id":rec["device_id"],**({"external":{"source":detail["external_source"],"metadata":rec["external_render"]}} if detail.get("external_source") and rec.get("external_render") else {})}
 
     async def feedback(self,id,notes,photo=None):
         if not isinstance(notes,str) or len(notes)>2000: raise ValueError("Notes too long")
@@ -428,7 +437,7 @@ class Studio:
         if not isinstance(request_id,str) or len(request_id)!=32 or any(c not in "0123456789abcdef" for c in request_id):
             raise ValueError("Invalid upload request ID")
 
-    def start_send(self,request_id,device_id,data,s,temperature=None,expected_frame=None):
+    def start_send(self,request_id,device_id,data,s,temperature=None,expected_frame=None,external=None):
         self.validate_request_id(request_id)
         if request_id in self.requests:
             return self.send_status(request_id)
@@ -443,14 +452,14 @@ class Studio:
         receipt={"request_id":request_id,"device_id":device_id,"status":"running"}
         self.requests[request_id]=receipt
         # A browser RPC is only an acknowledgement. Its lifetime does not own BLE.
-        task=asyncio.create_task(self._finish_request(receipt,data,s,temperature,expected_frame))
+        task=asyncio.create_task(self._finish_request(receipt,data,s,temperature,expected_frame,external))
         self.request_tasks.add(task)
         task.add_done_callback(self.request_tasks.discard)
         return self.send_status(request_id)
 
-    async def _finish_request(self,receipt,data,s,temperature,expected_frame=None):
+    async def _finish_request(self,receipt,data,s,temperature,expected_frame=None,external=None):
         try:
-            result=await self.send(receipt["device_id"],data,s,temperature,expected_frame=expected_frame)
+            result=await self.send(receipt["device_id"],data,s,temperature,expected_frame=expected_frame,external=external)
             receipt.update(status="sent",history_id=result.get("id"))
             if result.get("warning"): receipt["warning"]=result["warning"]
         except asyncio.CancelledError:
@@ -466,7 +475,7 @@ class Studio:
         detail=await self.history_detail(receipt["history_id"],("preview",))
         return {"preview":detail.get("preview")}
 
-    async def send(self,device_id,data,s,temperature=None,temperature_entity=None,expected_frame=None,chart=False):
+    async def send(self,device_id,data,s,temperature=None,temperature_entity=None,expected_frame=None,chart=False,external=None):
         if self.closed: raise RuntimeError("Studio is unloading")
         if expected_frame is not None and (not isinstance(expected_frame,str) or len(expected_frame)!=64 or any(c not in "0123456789abcdef" for c in expected_frame)):
             raise ValueError("Invalid preview frame hash")
@@ -486,7 +495,7 @@ class Studio:
         palette_name,palette_rec=self.palette_record(s,device_id,snapshot) if s.palette or s.palette24 else (None,None)
         p=(palette_rec if s.mode=="colour24" else palette_rec["rgb"]) if palette_rec else self.palette(s,device_id)
         # No await between checking and reserving. Native uploads can cancel our child task.
-        task=asyncio.create_task(self._send(e,device_id,data,s,p,temperature,source,snapshot,palette_name,palette_rec,expected_frame,chart))
+        task=asyncio.create_task(self._send(e,device_id,data,s,p,temperature,source,snapshot,palette_name,palette_rec,expected_frame,chart,external))
         self.tasks.add(task)
         runtime.upload_task=task; self.jobs[device_id]={"state":"preparing","done":0,"total":0}
         try:
@@ -499,12 +508,16 @@ class Studio:
             self.jobs.pop(device_id,None)
             self.tasks.discard(task)
 
-    async def _send(self,e,device_id,data,s,p,temperature,temperature_entity=None,snapshot=None,palette_name=None,palette_rec=None,expected_frame=None,chart=False):
+    async def _send(self,e,device_id,data,s,p,temperature,temperature_entity=None,snapshot=None,palette_name=None,palette_rec=None,expected_frame=None,chart=False,external=None):
         import opendisplay as od
         from .pipeline import checked_kwargs, LegacyDriveFrames
         rec={"id":uuid.uuid4().hex,"device_id":device_id,"at":datetime.now(timezone.utc).isoformat(),"settings":asdict(s),"temperature":temperature,"temperature_entity":temperature_entity,"library":version("py-opendisplay"),"studio_version":VERSION,"status":"failed","source":data,"palette_rgb":p.get("rgb") if isinstance(p,dict) else p,"palette_snapshot":palette_rec,"resolved_palette":palette_name,"calibration_chart":bool(chart)}
         rec.update(snapshot or {})
         try:
+            external_original=None
+            if external is not None:
+                external_original,source_hash,external_preview=await self.process(prepare_external_original,external,data)
+                rec.update(external_source=external[0],external_render=external[1],external_source_sha256=source_hash,original=external_original,original_mime="image/jpeg")
             address=e.unique_id
             if not address: raise RuntimeError("Native device has no BLE address")
             ble=async_ble_device_from_address(self.hass,address,connectable=True)
@@ -546,6 +559,8 @@ class Studio:
                             rec["colour24_profile_firmware"]=dict(self.data["colour24_profiles"][device_id]["firmware"])
                 result,prepared=await self.process(prepare,data,cfg,s,p)
                 rec.update(result)
+                if external_original is not None:
+                    rec.update(original=external_original,original_mime="image/jpeg",preview=external_preview,preview_model="epdoptimize-frozen-palette")
                 if expected_frame is not None and result.get("frame_sha256")!=expected_frame:
                     raise ValueError("Prepared frame differs from the preview; render again with current configuration/temperature before sending")
                 self.jobs[device_id]["state"]="sending"
@@ -613,7 +628,7 @@ class Studio:
         except Exception as err:
             _LOGGER.error("Image sent but experiment storage failed: %s",type(err).__name__)
             rec["warning"]=(rec.get("warning","")+"; saving experiment history failed").lstrip("; ")
-        return {k:v for k,v in rec.items() if k!="source"}
+        return {k:v for k,v in rec.items() if k not in ("source","external_source")}
 
     async def close(self):
         self.closed=True

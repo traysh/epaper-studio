@@ -44,3 +44,7 @@ Review date: 2026-12-28. Library main is not guaranteed identical to Core's pinn
 - py-opendisplay 8.3.1 imaging and palette contracts: https://github.com/OpenDisplay/py-opendisplay/tree/v8.3.1/src/opendisplay ; native ink order from ideal_bwgbry palette; fitted reference uses same fitting/rotation as prepared frame.
 - epaper-dithering 7.0.1 Palette preview_rgb/from_srgb/from_absolute_lab, media-relative Lab in newer library: https://pypi.org/project/epaper-dithering/7.0.1/ ; optional Bradford adapter is local math, not a new firmware palette.
 - EPDOptimize 1.4.2 original package: https://github.com/paperlesspaper/epdoptimize ; unavailable to download in offline environment, external device-colour PNG path only. No package substitution or fabricated benchmark.
+
+## v0.2.0
+- Original EPDOptimize package 1.4.2 and source commit supplied by user; distribution provenance, SHA256SUMS, license and RgbQuant notice in `custom_components/epaper_studio/frontend/epdoptimize-1.4.2/`. Upstream 72 tests executed against supplied dist/source; no modifications to upstream ESM or assets. Node CanvasLike integration tests execute exact library, not a reimplementation. Browser CI separate.
+- HA 2026.12.3 `homeassistant/components/http/server.py` `async_register_static_paths` supports both directories and files. Only static code/assets served here, never private images. Versioned module path keeps cache separate from native panel.

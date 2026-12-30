@@ -378,7 +378,7 @@ def test_failed_colour24_preserves_live_and_cached_metadata(adapter,monkeypatch)
         monkeypatch.setattr(adapter,'prepare',fail)
         with pytest.raises(RuntimeError,match='legacy non-Spectra'):await studio.send('d',swatches(30,20),Settings(mode='colour24'),22)
         rec=await studio.history_detail(studio.data['history'][0]['id'])
-        assert rec['status']=='failed' and rec['studio_version']=='0.1.9'
+        assert rec['status']=='failed' and rec['studio_version']==adapter.VERSION
         assert rec['colour24_live_config']['displays'][0]['color_scheme']==7
         assert rec['colour24_cached_config']['displays'][0]['color_scheme']==4
         assert rec['colour24_library_runtime']=='8.3.1'
@@ -667,3 +667,33 @@ def test_comparison_single_source_four_sequential_scores(adapter,monkeypatch):
         assert seen==['floyd-steinberg','burkes','stucki','jarvis-judice-ninke']
         assert [x['name'] for x in results]==seen and all(x['metrics']['mean_delta_e76_blur2']==2 for x in results)
     asyncio.run(run())
+
+
+def test_external_render_send_keeps_original_and_exact_replay(adapter,monkeypatch):
+    from test_external import sample,NATIVE,HASH
+    from studio_under_test.external import parse_external
+    async def run():
+        studio=adapter.Studio(Hass());runtime=types.SimpleNamespace(upload_task=None)
+        cfg=types.SimpleNamespace(displays=[object()]);sent=[];payload=object()
+        async def send(frame,progress_callback):sent.append(frame)
+        class Connection:
+            async def __aenter__(self):return types.SimpleNamespace(config=types.SimpleNamespace(cached=cfg),legacy=types.SimpleNamespace(upload_prepared_image=send))
+            async def __aexit__(self,*a):pass
+        od=types.ModuleType('opendisplay');od.connect=lambda **kw:Connection();monkeypatch.setitem(sys.modules,'opendisplay',od)
+        monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'YWJj','frame_sha256':HASH,'original':'YWJj'},payload))
+        studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime,unique_id='address',data={});studio.palette=lambda *a:None
+        data,x=sample();ext=parse_external(x,NATIVE,HASH)
+        rid='e'*32;studio.start_send(rid,'d',data,NATIVE,expected_frame=HASH,external=ext);await asyncio.gather(*list(studio.request_tasks))
+        receipt=studio.send_status(rid);assert receipt['status']=='sent' and sent==[payload]
+        rec=studio.get_history(receipt['history_id']);assert rec['external_source']==rec['source'] and rec['external_render']['version']=='1.4.2'
+        replay=await studio.reuse(rec['id']);assert replay['external']==x and replay['source']==x['source']
+        assert (await studio.history_detail(rec['id']))['original_mime']=='image/jpeg'
+        # A stale preview must never dispatch a physical write.
+        with pytest.raises(RuntimeError,match='differs from the preview'):await studio.send('d',data,NATIVE,expected_frame='b'*64,external=ext)
+        assert sent==[payload] and runtime.upload_task is None
+    asyncio.run(run())
+
+
+def test_epd_summary_excludes_source_and_detailed_options(adapter):
+    h={'id':'h','source':{'sha256':'a','size':1},'external_source':{'sha256':'b','size':2},'external_render':{'version':'1.4.2','settings':{'preset':'balanced','fit':'cover'},'effective_options':{'long':'secret'},'palette':[1,2,3]},'preview':'ignored'}
+    assert adapter.Studio.history_summary(h)=={'id':'h','external_render':{'version':'1.4.2','settings':{'preset':'balanced'}}}
