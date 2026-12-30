@@ -122,3 +122,32 @@ test('Gallery and Recipes expose navigation without favorites and hardware limit
   await p.refresh();p.tab='gallery';await p.refreshPages();assert.match(p.shadowRoot.innerHTML,/Create album/);assert.match(p.shadowRoot.innerHTML,/event.button_1/);assert.match(p.shadowRoot.innerHTML,/full refresh only/);assert.match(p.shadowRoot.innerHTML,/Add saved experiment/);assert.doesNotMatch(p.shadowRoot.innerHTML,/Add favorite|Favoritar/);
   p.tab='recipes';await p.refreshPages();assert.match(p.shadowRoot.innerHTML,/Paginate and save/);assert.match(p.shadowRoot.innerHTML,/Ingredients \/ instructions/);assert.match(p.shadowRoot.innerHTML,/Kitchen timer/);assert.doesNotMatch(p.shadowRoot.innerHTML,/Create album/);
 });
+
+test('first opening Gallery or Recipes without collections completes and leaves navigation enabled',async()=>{
+  const p=panel(),calls=[];p.rpc=async(op,args)=>{calls.push([op,args]);return op==='state'?state([d]):{collections:[],session:null,candidates:[],buttons:{},hardware:{}}};
+  await p.refresh();
+  for(const tab of ['gallery','recipes']){
+    p.tab=tab;p.pageCollection=null;p.pagePreview=null;p.pagesInfo=null;
+    await p.run(()=>p.refreshPages(),false);
+    assert.equal(p.busy,false);assert.equal(p.failed,false);assert.match(p.shadowRoot.innerHTML,/No collections yet/);
+    assert.doesNotMatch(p.shadowRoot.innerHTML,/alt="Page preview"/);assert.doesNotMatch(p.shadowRoot.innerHTML,/data-tab="photo"[^>]*disabled/);
+  }
+  assert.equal(calls.filter(([op])=>op==='pages_state').length,2);
+});
+test('empty collection, absent selection, stale preview and real preview all render safely',()=>{
+  const p=panel();p.tab='gallery';p.pagesInfo={collections:[{id:'g',name:'Empty album',kind:'gallery',count:0,pages:[]}]};p.render();assert.match(p.shadowRoot.innerHTML,/No pages yet/);
+  p.pagePreview={collection:'other',image:'old'};p.render();assert.doesNotMatch(p.shadowRoot.innerHTML,/alt="Page preview"/);
+  p.pagePreview={collection:'g',image:'png'};p.render();assert.match(p.shadowRoot.innerHTML,/alt="Page preview" src="data:image\/png;base64,png"/);
+  p.pagesInfo={collections:[]};p.pagePreview=null;p.render();assert.doesNotMatch(p.shadowRoot.innerHTML,/alt="Page preview"/);
+});
+test('initial render exception releases busy and allows retry',async()=>{
+  const p=panel();let n=0;const render=p.render.bind(p);p.render=()=>{if(++n===1)throw new Error('test render failure');return render()};
+  let called=false;await p.run(async()=>{called=true},false);assert.equal(called,false);assert.equal(p.busy,false);assert.equal(p.failed,true);assert.match(p.status,/test render failure/);
+  await p.run(async()=>{called=true},false);assert.equal(called,true);assert.equal(p.busy,false);
+});
+test('pages state timeout and rejection remain recoverable without a reload',async()=>{
+  const p=panel();p.tab='gallery';p.rpc=()=>new Promise(()=>{});const timed=p.timedRpc.bind(p);p.timedRpc=(op,args)=>timed(op,args,5);
+  await p.run(()=>p.refreshPages(),false);assert.equal(p.busy,false);assert.match(p.status,/timed out/);
+  p.rpc=async()=>{throw new Error('backend failure')};await p.run(()=>p.refreshPages(),false);assert.equal(p.busy,false);assert.match(p.status,/backend failure/);
+  p.rpc=async()=>({collections:[],hardware:{}});await p.run(()=>p.refreshPages(),false);assert.equal(p.failed,false);assert.equal(p.busy,false);assert.match(p.shadowRoot.innerHTML,/No collections yet/);
+});

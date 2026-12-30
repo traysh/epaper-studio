@@ -43,8 +43,16 @@ def main():
             page.goto(url);page.evaluate('''async(profile)=>{
               window.recipeProfile=profile;
               await import('/epaper_studio/panel.js');const el=document.createElement('epaper-studio-panel');document.body.appendChild(el);window.studio=el;window.calls=[];
-              el.hass={callWS:async req=>{calls.push(req);switch(req.op){case 'state':return {devices:[{id:'d',name:'Test Spectra 6',width:800,height:480,modes:['full','colour24']}],presets:{baseline:{}},palettes:{},history:[],version:'0.2.1',library:'8.3.1',jobs:{}};case 'recipe_profile':return window.recipeProfile;case 'comparison_metrics':return req.args.previews.map(()=>({mean_delta_e76_blur2:1,p95_delta_e76_blur2:2,linear_luma_mae:.1}));case 'preview':return {preview:req.args.image,original:req.args.image,frame_sha256:'a'.repeat(64)};case 'send_start':return {status:'sent',history_id:'h'};case 'sent_preview':return {preview:''};default:throw new Error('Unexpected RPC '+req.op)}}};
+              el.hass={callWS:async req=>{calls.push(req);switch(req.op){case 'state':return {devices:[{id:'d',name:'Test Spectra 6',width:800,height:480,modes:['full','colour24']}],presets:{baseline:{}},palettes:{},history:[],version:'0.2.1',library:'8.3.1',jobs:{}};case 'pages_state':return {collections:[],session:null,candidates:[],buttons:{},hardware:{}};case 'recipe_profile':return window.recipeProfile;case 'comparison_metrics':return req.args.previews.map(()=>({mean_delta_e76_blur2:1,p95_delta_e76_blur2:2,linear_luma_mae:.1}));case 'preview':return {preview:req.args.image,original:req.args.image,frame_sha256:'a'.repeat(64)};case 'send_start':return {status:'sent',history_id:'h'};case 'sent_preview':return {preview:''};default:throw new Error('Unexpected RPC '+req.op)}}};
             }''',json.loads((ROOT.parents[2]/'tests/fixtures/recipe24-profile.json').read_text()))
+            # Exercise actual first-tab clicks with an empty persisted library.
+            for tab,button in [('Gallery','#gallerycreate'),('Recipes','#recipesave')]:
+                page.get_by_text(tab,exact=True).click()
+                page.wait_for_function("!studio.busy && studio.pagesInfo?.collections.length===0")
+                assert page.locator(button).is_visible()
+                assert page.get_by_text('No collections yet.').is_visible()
+                assert page.get_by_text('Photos',exact=True).is_enabled()
+                page.get_by_text('Photos',exact=True).click()
             page.get_by_text('EPDOptimize',exact=True).click();page.locator('#epdfile').set_input_files({'name':'test.jpg','mimeType':'image/jpeg','buffer':photo})
             page.locator('#epdrender').click();page.wait_for_function("studio.epdCurrent() && !studio.busy",timeout=30000)
             page.locator('#epdcompare').click();page.wait_for_function("studio.epdReference && !studio.busy",timeout=30000)
