@@ -119,6 +119,11 @@ show_recipe:
       selector:
         select:
           options: [classic, atkinson]
+    compact:
+      description: Compact 20-pixel body text and tighter spacing. Mutually exclusive with large reading mode.
+      default: false
+      selector:
+        boolean:
     large:
       default: false
       selector:
@@ -187,6 +192,11 @@ render_recipe:
       selector:
         select:
           options: [classic, atkinson]
+    compact:
+      description: Compact 20-pixel body text and tighter spacing. Mutually exclusive with large reading mode.
+      default: false
+      selector:
+        boolean:
     large:
       default: false
       selector:

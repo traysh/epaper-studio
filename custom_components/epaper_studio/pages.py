@@ -103,7 +103,7 @@ class Pages:
         for s in self.data['sessions'].values(): s.update(playing=False,confirmed=False)
         for rows in self.data['refresh_benchmarks'].values():
             for row in rows:
-                if row.get('timing',{}).get('transport')!='guarded-zlib-v1': row['approved']=False
+                if row.get('timing',{}).get('transport')!='guarded-zlib-v2': row['approved']=False
         await self.studio.io(self.assets.collect,collect_records(self.data))
 
     async def commit(self,data):
@@ -249,7 +249,7 @@ class Pages:
             if cached: p['page_original']=await self.studio.io(self.assets.put,data)
             new=copy.deepcopy(self.data); new['collections'][cid]['pages'].append(p); new['collections'][cid].pop('render_slot',None); await self.commit(new); return p['id']
 
-    async def create_recipe(self,text=None,raw=None,large=False,font_style="classic"):
+    async def create_recipe(self,text=None,raw=None,large=False,font_style="classic",compact=False):
         validate_font(font_style)
         if type(large) is not bool: raise ValueError('Invalid layout')
         if (text is None)==(raw is None): raise ValueError('Provide Markdown or structured JSON')
@@ -257,14 +257,14 @@ class Pages:
         async with self.lock:
             if len(self.data['collections'])>=100: raise ValueError('Collection limit reached')
             start=time.monotonic()
-            images=await self.studio.process(render,recipe,large,font_style)
+            images=await self.studio.process(render,recipe,large,font_style,compact)
             render_seconds=round(time.monotonic()-start,3)
             if len(collect_records(self.data))+len(images)>LIMIT: raise ValueError('Page limit reached')
             pages=[]
             for i,(section,png) in enumerate(images):
                 ref=await self.studio.io(self.assets.put,png)
                 pages.append({'id':uuid.uuid4().hex,'label':f'{i+1} · {section}','section':section,'settings':NATIVE.copy(),'source':ref,'preview':ref})
-            cid=uuid.uuid4().hex; new=copy.deepcopy(self.data); new['collections'][cid]={'id':cid,'name':recipe.title,'kind':'recipe','pages':pages,'recipe':asdict(recipe),'large':large,'font':font_style,'render_seconds':render_seconds}; await self.commit(new); return cid
+            cid=uuid.uuid4().hex; new=copy.deepcopy(self.data); new['collections'][cid]={'id':cid,'name':recipe.title,'kind':'recipe','pages':pages,'recipe':asdict(recipe),'large':large,'compact':compact,'font':font_style,'render_seconds':render_seconds}; await self.commit(new); return cid
 
     def _render_destination(self,kind,dev,slot):
         # Only action-owned collections can be replaced. A named slot is scoped
@@ -318,7 +318,7 @@ class Pages:
             await self.commit(self._replace_render(cid,record))
             return cid
 
-    async def render_action_document(self,dev,*,text=None,raw=None,title=None,large=False,slot=None,recipe=False,font_style="classic"):
+    async def render_action_document(self,dev,*,text=None,raw=None,title=None,large=False,slot=None,recipe=False,font_style="classic",compact=False):
         """Server-side text/recipe action, same bounded library as the panel."""
         validate_font(font_style)
         if type(large) is not bool: raise ValueError('Invalid layout')
@@ -328,7 +328,7 @@ class Pages:
         if recipe:
             if (text is None)==(raw is None): raise ValueError('Provide Markdown or structured JSON')
             parsed=parse_recipe(text) if text is not None else from_json(raw)
-            name=parsed.title; kind='recipe'; fn=render; args=(parsed,large,font_style)
+            name=parsed.title; kind='recipe'; fn=render; args=(parsed,large,font_style,compact)
         else:
             name,lines=parse_document(text,title); kind='document'; fn=render_document; args=(name,lines,large,font_style)
         async with self.lock:
@@ -341,7 +341,7 @@ class Pages:
                 ref=await self.studio.io(self.assets.put,png)
                 pages.append({'id':uuid.uuid4().hex,'label':f'{i+1} · {section}','section':section,'settings':NATIVE.copy(),'source':ref,'preview':ref,'device_id':dev})
             record={'id':cid,'name':name,'kind':kind,'pages':pages,'large':large,'font':font_style,'render_seconds':render_seconds,'render_device':dev,'render_slot':slot,'rendered_at':datetime.now(timezone.utc).isoformat()}
-            if recipe: record['recipe']=asdict(parsed)
+            if recipe: record.update(recipe=asdict(parsed),compact=compact)
             else: record['document']=text
             await self.commit(self._replace_render(cid,record))
             return cid
@@ -560,7 +560,7 @@ class Pages:
             new=copy.deepcopy(self.data)
             rows=new['refresh_benchmarks'].get(dev,[])
             row=next((x for x in rows if x['id']==rid),None)
-            if row is None or row.get('status')!='sent' or row.get('actual')!=row.get('mode') or not row.get('signature') or not row.get('total_s') or row.get('timing',{}).get('transport')!='guarded-zlib-v1':
+            if row is None or row.get('status')!='sent' or row.get('actual')!=row.get('mode') or not row.get('signature') or not row.get('total_s') or row.get('timing',{}).get('transport')!='guarded-zlib-v2':
                 raise ValueError('Only a confirmed compressed named-mode trial can be approved; re-run older benchmarks')
             # Latest explicit assessment supersedes earlier approvals of this mode.
             for previous in rows:

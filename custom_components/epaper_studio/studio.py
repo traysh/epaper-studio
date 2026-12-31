@@ -666,15 +666,17 @@ class Studio:
                     elif refresh_strategy=="partial":
                         rec["refresh_fallback"]="Partial requires verified previous-frame identity; using full"
                     if named is not None:
-                        from .transport_guard import guarded_drive_write, verified_stream
+                        from .transport_guard import guarded_drive_write, optimize_stream
                         frame=validate_prepared(prepared,result)
-                        stream=await self.process(verified_stream,frame,prepared[1])
-                        timing.update(frame_bytes=len(frame),wire_payload_bytes=len(stream),compression='zlib',transport='guarded-zlib-v1')
+                        compression_start=time.monotonic()
+                        stream,method=await self.process(optimize_stream,frame,prepared[1])
+                        timing.update(compression_s=round(time.monotonic()-compression_start,3),baseline_payload_bytes=len(prepared[1]),compression_method=method)
+                        timing.update(frame_bytes=len(frame),wire_payload_bytes=len(stream),compression='zlib',transport='guarded-zlib-v2')
                         rec["refresh_requested"]=named.mode.name
                         rec["refresh_signature"]=named.signature
                         # Compressed header-only START; all zlib bytes follow the ACK.
                         async with dev.legacy._transaction():
-                            reported=await guarded_drive_write(dev.legacy._uploader,dev.legacy._channel,named.mode,frame,stream=stream,refresh=od.RefreshMode.FULL,progress_callback=progress)
+                            reported=await guarded_drive_write(dev.legacy._uploader,dev.legacy._channel,named.mode,frame,stream=stream,refresh=od.RefreshMode.FULL,progress_callback=progress,metrics=timing)
                         rec["refresh_actual"]=named.mode.name
                         rec["reported_panel_temperature"]=reported if type(reported) in (int,float) and math.isfinite(reported) else None
                     else:

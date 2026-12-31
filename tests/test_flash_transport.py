@@ -122,3 +122,31 @@ def test_display_checks_current_crc():
     w=Wire(free=False,crc=0)
     with pytest.raises(ValueError):asyncio.run(flash.display_slot(w,TARGET))
     assert w.events==[b'\x00\x47',b'\x00\x48']
+
+@pytest.mark.parametrize('frame',[FRAME, bytes(range(256))*750, (b'\x11'*399+b'\x00')*480])
+def test_optimized_stream_same_frame_no_larger(frame):
+    original=zlib.compress(frame,wbits=9)
+    selected,method=transport_guard.optimize_stream(frame,original)
+    assert selected[0]==0x18 and zlib.decompress(selected)==frame
+    assert len(selected)<=len(original) and method in ('baseline','level9','filtered','rle')
+    assert transport_guard.optimize_stream(frame,original)==(selected,method)
+
+
+def test_optimizer_rejects_wider_window_or_wrong_frame():
+    with pytest.raises(ValueError):transport_guard.optimize_stream(FRAME,zlib.compress(FRAME))
+    with pytest.raises(ValueError):transport_guard.optimize_stream(FRAME,zlib.compress(b'wrong',wbits=9))
+
+
+def test_guarded_timing_only_completed_phases(protocol):
+    mode=NS(mode_index=6,passes=1,name='faster_warm',temp_min_c=25,temp_max_c=30)
+    for ack,ok in [(b'\x00\x85\x06\x01\x1b',True),(b'\x00\x85\x00\x01\x1f',False)]:
+        w=Wire(ack); w.direct_chunk_size=lambda:100; m={}
+        co=transport_guard.guarded_drive_write(w,w,mode,FRAME,stream=STREAM,refresh=NS(value=0),metrics=m)
+        if ok:
+            assert asyncio.run(co)==27
+            assert all(m[key]>=0 for key in ('start_ack_s','data_ack_s','end_ack_s','refresh_notification_s'))
+        else:
+            with pytest.raises(protocol):asyncio.run(co)
+            assert 'start_ack_s' in m and 'data_ack_s' not in m and 'end_ack_s' not in m
+        if ok: assert m['chunk_count']==(len(STREAM)+99)//100
+        else: assert 'chunk_count' not in m

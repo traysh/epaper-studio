@@ -48,7 +48,7 @@ async def rpc(hass,connection,msg):
         elif op=="pages_create_gallery": result=await studio.pages.create_gallery(a["name"])
         elif op=="pages_add_history": result=await studio.pages.add_history(a["collection"],a["history_id"])
         elif op=="pages_add_photo": result=await studio.pages.add_photo(a["collection"],a["device_id"],decode64(a["image"]),a["label"])
-        elif op=="pages_create_recipe": result=await studio.pages.create_recipe(a.get("text"),a.get("recipe"),a.get("large",False),a.get("font","classic"))
+        elif op=="pages_create_recipe": result=await studio.pages.create_recipe(a.get("text"),a.get("recipe"),a.get("large",False),a.get("font","classic"),a.get("compact",False))
         elif op=="pages_preview": result=await studio.pages.preview(a["collection"],a["index"])
         elif op=="pages_thumbnails": result=await studio.pages.thumbnails(a["collection"],a.get("offset",0),a.get("limit",12))
         elif op=="pages_delete": await studio.pages.delete(a["collection"],a.get("page"))
@@ -173,7 +173,7 @@ async def async_setup_entry(hass,entry):
         try:
             studio.entry(d["device_id"])
             studio.bulk_busy=True
-            try: cid=await studio.pages.create_recipe(d.get("markdown"),d.get("recipe"),d.get("large",False),d.get("font","classic"))
+            try: cid=await studio.pages.create_recipe(d.get("markdown"),d.get("recipe"),d.get("large",False),d.get("font","classic"),d.get("compact",False))
             finally: studio.bulk_busy=False
             await studio.pages.command(d["device_id"],"open",cid)
         except Exception as err: raise HomeAssistantError(str(err)[:400]) from None
@@ -181,7 +181,7 @@ async def async_setup_entry(hass,entry):
         await panel_custom.async_register_panel(hass,webcomponent_name="epaper-studio-panel",frontend_url_path=DOMAIN,sidebar_title="ePaper Studio",sidebar_icon="mdi:image-multiple",module_url=PANEL_PATH+"?v="+VERSION,require_admin=True)
         hass.services.async_register(DOMAIN,"upload_image",upload,schema=SERVICE_SCHEMA)
         hass.services.async_register(DOMAIN,"page_control",page_control,schema=vol.Schema({vol.Required("device_id"):cv.string,vol.Required("action"):vol.In(("open","start","previous","next","center","play","pause","exit","stop","resend","strategy")),vol.Optional("collection"):cv.string,vol.Optional("index",default=0):int,vol.Optional("interval",default=300):int,vol.Optional("shuffle",default=False):bool,vol.Optional("wait_seconds",default=0):int,vol.Optional("fast",default=False):bool,vol.Optional("strategy"):vol.In(("quality","fast","quick","experimental","partial","auto"))}))
-        hass.services.async_register(DOMAIN,"show_recipe",show_recipe,schema=vol.Schema({vol.Required("device_id"):cv.string,vol.Exclusive("markdown","recipe_input"):cv.string,vol.Exclusive("recipe","recipe_input"):dict,vol.Optional("large",default=False):bool,vol.Optional("font",default="classic"):vol.In(("classic","atkinson"))}))
+        hass.services.async_register(DOMAIN,"show_recipe",show_recipe,schema=vol.Schema({vol.Required("device_id"):cv.string,vol.Exclusive("markdown","recipe_input"):cv.string,vol.Exclusive("recipe","recipe_input"):dict,vol.Optional("large",default=False):bool,vol.Optional("compact",default=False):bool,vol.Optional("font",default="classic"):vol.In(("classic","atkinson"))}))
         await studio.status_coordinator.async_config_entry_first_refresh()
         await hass.config_entries.async_forward_entry_setups(entry,PLATFORMS)
         studio.pages.start()

@@ -267,3 +267,31 @@ def test_fast_opt_in_only_text_with_periodic_full(tmp_path):
         await p.command('d','resend');assert not studio.calls[-1]['fast_refresh']
         await p.command('d','open',r);await p.command('d','next');assert not studio.calls[-1]['fast_refresh']
     asyncio.run(run())
+
+
+def test_compact_layout_preserves_content_and_reduces_pages():
+    r=recipes.Recipe('Sopa de legumes',tuple(f'{i} g de ingrediente fresco' for i in range(1,21)),tuple(f'Misture cuidadosamente os ingredientes da etapa {i} e deixe repousar.' for i in range(1,41)),language='pt')
+    standard=recipes.paginate(r)
+    compact=recipes.paginate(r,compact=True)
+    assert len(compact)<len(standard)
+    for section in ('ingredients','steps'):
+        def words(p):return ' '.join(str(line) for s,cols in p if s==section for col in cols for line in col)
+        assert words(standard)==words(compact)
+    for _,png in recipes.render(r,compact=True):
+        im=Image.open(io.BytesIO(png));assert im.size==(800,480)
+        assert set(native_indices(im,800,480).flatten())<={0,1,3}
+        assert set(im.crop((0,427,800,440)).getdata())=={recipes.WHITE}
+    with pytest.raises(ValueError): recipes.render(r,large=True,compact=True)
+    with pytest.raises(ValueError): recipes.render(r,compact='yes')
+
+
+def test_compact_recipe_stored(tmp_path):
+    async def run():
+        p=pages.Pages(Studio(tmp_path),Store());await p.load()
+        cid=await p.create_recipe(TEXT,compact=True)
+        assert p.collection(cid)['compact'] is True
+        assert p.collection(cid)['large'] is False
+        before=len(p.data['collections'])
+        with pytest.raises(ValueError):await p.create_recipe(TEXT,large=True,compact=True)
+        assert len(p.data['collections'])==before
+    asyncio.run(run())

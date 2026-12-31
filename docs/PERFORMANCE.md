@@ -50,3 +50,15 @@ Full ~39 s. Fast requested: 28.358 s total, connect 4.06 s, prepare 0.21 s, uplo
 | faster_warm at 27 °C | 165.690 | 143.072 | 16.486 |
 | full_quick at 27 °C | 180.046 | 143.145 | 28.002 |
 The uncompressed named transport is a regression. v0.3.7 restores guarded compressed transport; no hardware measurement yet. Flash slots contain inflated frames and DISPLAY queues full refresh, so preload is not a proven speed improvement. User must measure separately.
+
+## v0.3.8 — real v0.3.7 baseline (user, 2026-12-31)
+
+| Mode | Total s | Connect s | Prepare s | Transfer callback s | After callback s |
+|---|---:|---:|---:|---:|---:|
+| full | 40.480 | 2.169 | 0.216 | 1.729 | 36.283 |
+| faster_warm (27 °C, accepted) | 26.277 | 1.344 | 0.199 | 8.152 | 16.523 |
+
+Prior fast: 28.358 s total, 1.764 s transfer callback, 22.259 s after callback.
+The legacy callback boundaries do not isolate protocol negotiation, ACKs or physical refresh exactly. No hardware speed claim for v0.3.8. The direct named path waits for ACKs per chunk; the conventional library can use a PIPE window when available. Named-mode PIPE compatibility is not established, so do not simply swap protocols. New timing separates compression CPU, START ACK, data including ACKs, END ACK and refresh notification, plus payload bytes and estimated chunk count. END itself may include physical refresh. The optimizer tries a bounded set of zlib encodings with wbits=9 and retains the original when no smaller, with exact decompression verification. It cannot alter physical refresh duration. Old benchmark approvals are invalidated for Auto, but historical rows retained.
+
+Synthetic benchmark (local Pillow/DejaVu fallback available in test environment, 20 ingredients and 40 steps, 800×480 native indices packed two per byte, no hardware): standard layout 9 pages, zlib wbits=9 baseline 65,040 bytes total, optimized 60,317 bytes (7.3% smaller), 0.398s total optimizer CPU/wall time; compact 7 pages, baseline 72,141 bytes, optimized 68,238 bytes (5.4% smaller), 0.301s total. Denser pages can increase total payload despite fewer refreshes. Neither test represents measured BLE or panel timings.

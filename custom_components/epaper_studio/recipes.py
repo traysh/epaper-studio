@@ -209,9 +209,10 @@ def heading_text(text):
     return match.group(1).strip() if match else None
 
 
-def layout_rows(items,width,large=False,font_style='classic',numbered=False,document=False):
-    body=font(29 if large else 22,style=font_style)
-    bold=font(29 if large else 22,True,style=font_style)
+def layout_rows(items,width,large=False,font_style='classic',numbered=False,document=False,compact=False):
+    size=29 if large else 20 if compact else 22
+    body=font(size,style=font_style)
+    bold=font(size,True,style=font_style)
     rows=[]; number=0; explicit_section=False; pending_gap=0
     for item in items:
         item=normalize(item).strip()
@@ -226,7 +227,7 @@ def layout_rows(items,width,large=False,font_style='classic',numbered=False,docu
             if numbered and not explicit_section:
                 number+=1; text=f'{number}. {item}'
             else: text=item
-        gap=(7 if head is not None else (pending_gap if document else 6)) if rows else 0
+        gap=((4 if compact else 7) if head is not None else (pending_gap if document else 3 if compact else 6)) if rows else 0
         for i,line in enumerate(wrap(text,bold if head is not None else body,width)):
             rows.append(LayoutLine(line,head is not None,gap if i==0 else 0))
         pending_gap=0
@@ -253,11 +254,12 @@ def split_columns(rows,row,budget):
     return columns
 
 
-def paginate(recipe,large=False,font_style="classic"):
+def paginate(recipe,large=False,font_style="classic",compact=False):
+    if type(compact) is not bool or (compact and large): raise ValueError("Choose standard, compact or large reading mode")
     recipe=recipe_nfc(recipe)
-    row=37 if large else 27; budget=285
+    row=37 if large else 24 if compact else 27; budget=285
     def entries(items,width,numbered=False):
-        return split_columns(layout_rows(items,width,large,font_style,numbered),row,budget)
+        return split_columns(layout_rows(items,width,large,font_style,numbered,compact=compact),row,budget)
     left=entries(recipe.ingredients,260); right=entries(recipe.steps,435,True)
     if not large and len(left)==1 and len(right)==1:
         return [('both',[left[0],right[0]])]
@@ -271,11 +273,11 @@ def paginate(recipe,large=False,font_style="classic"):
     return pages
 
 
-def render(recipe,large=False,font_style="classic"):
+def render(recipe,large=False,font_style="classic",compact=False):
     recipe=recipe_nfc(recipe)
-    pages=paginate(recipe,large,font_style); output=[]
+    pages=paginate(recipe,large,font_style,compact); output=[]
     def face(size,bold=False,serif=False): return font(size,bold,serif,font_style)
-    titlefont=face(38,True,True); small=face(16,True); body=face(29 if large else 22); row=37 if large else 27
+    titlefont=face(38,True,True); small=face(16,True); body_size=29 if large else 20 if compact else 22; body=face(body_size); row=37 if large else 24 if compact else 27
     titles=wrap(recipe.title,titlefont,748)
     if len(titles)>2: raise ValueError('Title needs more than two lines; shorten it')
     # Two-line title uses a smaller, still legible header (not body text).
@@ -307,12 +309,12 @@ def render(recipe,large=False,font_style="classic"):
                 draw_y=y
                 y+=29 if section=='notes' else row
                 if getattr(line,'heading',False):
-                    draw_text(d,(x,draw_y),line,font=face(29 if large else 22,True),fill=RED); continue
+                    draw_text(d,(x,draw_y),line,font=face(body_size,True),fill=RED); continue
                 f=face(17) if section=='notes' else body
                 ingredient=section=='ingredients' or (section=='both' and x==26)
                 match=re.match(r'^(\d+(?:[.,/–-]\d+)*(?:\s*(?:g|kg|ml|l|mg|tsp|tbsp))?)(\s+.*)$',line,re.I) if ingredient else None
                 if match:
-                    bold=face(29 if large else 22,True)
+                    bold=face(body_size,True)
                     span=text_length(bold,match[1])+text_length(f,match[2])
                     width=260 if section=='both' else 740 if large else 355
                     if span<=width:

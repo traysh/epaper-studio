@@ -796,14 +796,14 @@ def test_named_refresh_no_inline_and_no_retry(adapter,monkeypatch,scenario):
         cfg=capture(); studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime,unique_id='address',data={})
         studio.palette=lambda *a:None
         studio.temperature_snapshot=lambda *a,**kw:{'device_temperature':31 if scenario in ('temperature','missing-benchmark') else 27,'device_temperature_entity':'sensor.test'}
-        frame=b'\x11'*192000;prepared=(frame,zlib.compress(frame),None);calls=[]
+        frame=b'\x11'*192000;prepared=(frame,zlib.compress(frame,wbits=9),None);calls=[]
         refresh=Enum('RefreshMode',{'FULL':0,'FAST':1})
         @asynccontextmanager
         async def transaction():
             yield
         async def legacy_send(payload,progress_callback):
             calls.append(('legacy',payload));progress_callback(10,10)
-        async def drive_write(uploader,channel,mode,frames,*,stream,refresh,progress_callback):
+        async def drive_write(uploader,channel,mode,frames,*,stream,refresh,progress_callback,metrics=None):
             calls.append(('named',mode.name,frames,stream,refresh))
             if scenario=='substituted':
                 class DriveModeSubstitutedError(Exception): pass
@@ -826,7 +826,9 @@ def test_named_refresh_no_inline_and_no_retry(adapter,monkeypatch,scenario):
             result=await studio.send('d',b'data',s,page_managed=True,**kw)
             if scenario in ('quick','experimental','benchmark'):
                 expected='full_quick' if scenario=='quick' else 'faster_warm'
-                assert calls==[('named',expected,frame,prepared[1],refresh.FULL)]
+                assert len(calls)==1 and calls[0][:3]==('named',expected,frame) and calls[0][4]==refresh.FULL
+                assert zlib.decompress(calls[0][3])==frame and len(calls[0][3])<=len(prepared[1])
+                assert result['timing']['transport']=='guarded-zlib-v2'
                 assert result['refresh_requested']==result['refresh_actual']==expected
                 assert result['reported_panel_temperature']==27 and result['refresh_signature']
             else:

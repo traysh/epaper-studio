@@ -61,7 +61,7 @@ def choose(strategy,config,temp,approved=()):
     elif strategy=='auto':
         # Only user-approved measurements with verified firmware mode and identical
         # configuration. Full refresh wins by default, not an unmeasured experiment.
-        good=[r for r in approved if r.get('approved') is True and r.get('timing',{}).get('transport')=='guarded-zlib-v1' and r.get('actual')==r.get('mode') and
+        good=[r for r in approved if r.get('approved') is True and r.get('timing',{}).get('transport')=='guarded-zlib-v2' and r.get('actual')==r.get('mode') and
               r.get('mode') in modes and modes[r['mode']].eligible and modes[r['mode']].signature==r.get('signature') and
               type(r.get('total_s')) in (int,float) and math.isfinite(r['total_s']) and r['total_s']>0]
         order=tuple(r['mode'] for r in sorted(good,key=lambda r:r['total_s']))

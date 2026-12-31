@@ -178,3 +178,14 @@ def test_document_compact_headings_and_no_leading_blank():
         assert all(line and not line.startswith('#') for col in cols for line,_ in col)
         assert [line for col in cols for line,head in col if head]==['Frutas','Mercearia']
         assert all(sum((37 if large else 27)+line.gap for line,_ in col)<=307 for col in cols)
+
+
+def test_render_recipe_compact_option(tmp_path):
+    async def run():
+        s=await make_studio(tmp_path)
+        result=await perform_render(s,{'device_id':'d','markdown':TEXT,'compact':True},'recipe')
+        assert s.pages.collection(result['collection_id'])['compact'] is True
+        assert not s.calls
+        with pytest.raises(ValueError):
+            await perform_render(s,{'device_id':'d','markdown':TEXT,'compact':True,'large':True},'recipe')
+    asyncio.run(run())
