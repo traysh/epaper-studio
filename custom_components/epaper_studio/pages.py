@@ -604,13 +604,21 @@ class Pages:
             raw=e.data.get('encryption_key'); key=bytes.fromhex(raw) if raw is not None else None
             async with od.connect(address=e.unique_id,ble_device=ble,encryption_key=key,rotate_legacy_key=False) as device:
                 fw=await device.legacy.read_firmware_version()
-                if firmware_triplet(fw)!=(3,4,0): raise RuntimeError('Flash adapter is restricted to firmware 3.4.0; no raw commands sent')
+                from . import migration
+                triplet=firmware_triplet(fw)
+                if action!='probe' and triplet!=(3,4,0): raise RuntimeError('Flash writes are restricted to firmware 3.4.0; no raw commands sent')
                 ident=await device.legacy.read_ident(); cfg=device.config.cached
+                diagnostic=migration.preflight(fw,ident,device,od.__version__,key is not None)
+                if action=='probe' and triplet==(3,5,0):
+                    if ident.fw_target!=5: raise ValueError('Qualified store probe restricted to nRF52840')
+                    async with device.legacy._transaction():
+                        result=await migration.inspect_qualified(device.legacy,ident)
+                    return {**result,'migration':diagnostic}
                 flash.check_target(fw,ident,cfg)
                 legacy=device.legacy
                 async with legacy._transaction():
                     info=await flash.inspect_store(legacy)
-                    if action=='probe': return {'status':'read',**info}
+                    if action=='probe': return {'status':'read',**info,'migration':diagnostic}
                     if not info['mounted']: raise ValueError('Flash not mounted')
                     if not legacy._uploader.supports_compression and action=='preload': raise ValueError('Compressed upload unavailable; no slots armed')
                     async def prepare_page(p):

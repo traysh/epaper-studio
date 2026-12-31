@@ -277,3 +277,7 @@ Choose **Page refresh strategy** and click **Apply to active session**, or selec
 
 ### v0.3.7 — compressed named refresh and experimental text-page storage
 Named recipe modes now negotiate with a compressed header only, then send verified zlib bytes after mode/pass ACK; no automatic retry. Old uncompressed benchmark approvals are invalidated. Hardware & flash diagnostics supports read-only inventory, explicit **Preload recipe to device** (free slots only, no erase), and **Show stored page (experimental)** on verified nRF52840 firmware 3.4.0. Stored page display is full and queued, not completion-confirmed; wait for glass and reopen normal session for regular button navigation. Device-side autonomous navigation and partial refresh remain unavailable. Flash storage is optional and not used by Auto. See acceptance and performance docs.
+
+### v0.3.9 — firmware migration preflight
+
+The existing Hardware & flash diagnostics report now includes a sanitized live migration preflight. Firmware 3.5.0 on nRF52840 can be probed read-only using qualified store discovery when a connection can be established. This is not a full 3.5.0 compatibility release; no qualified store mutation, autonomous button setup or firmware update is enabled. Keep the existing firmware pending the gates in [docs/FIRMWARE_MIGRATION.md](docs/FIRMWARE_MIGRATION.md).
