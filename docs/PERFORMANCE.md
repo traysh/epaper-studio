@@ -41,3 +41,12 @@ Synthetic 15 ingredient lines and 20 steps, repeated Portuguese text, DejaVu, 80
 ### Physical page change baseline (user report, v0.3.5)
 
 Full ~39 s. Fast requested: 28.358 s total, connect 4.06 s, prepare 0.21 s, upload + refresh 24.023 s, callback transfer 1.764 s, after callback 22.259 s. The callback is not an optical sensor; the last phase also includes protocol completion. Fast improved total by ~27%, but was still impractical. v0.3.6 benchmark compares identical page transitions and records confirmed mode when available; named trials intentionally use uncompressed transport for header-only mode confirmation. No physical time improvement is established yet.
+
+### Measured on user's device, v0.3.6 (2026-12-31)
+| Mode | Total s | Transfer s | After transfer callback s |
+|---|---:|---:|---:|
+| full | 39 (approx.) | — | — |
+| fast | 28.358 | 1.764 | 22.259 |
+| faster_warm at 27 °C | 165.690 | 143.072 | 16.486 |
+| full_quick at 27 °C | 180.046 | 143.145 | 28.002 |
+The uncompressed named transport is a regression. v0.3.7 restores guarded compressed transport; no hardware measurement yet. Flash slots contain inflated frames and DISPLAY queues full refresh, so preload is not a proven speed improvement. User must measure separately.

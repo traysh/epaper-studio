@@ -76,3 +76,9 @@ Review date: 2026-12-28. Library main is not guaranteed identical to Core's pinn
 - https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/models/panel_drive.py — 0xff inherits scheme, 0xAE wire head.
 - https://github.com/OpenDisplay/py-opendisplay/blob/main/src/opendisplay/models/panel_drive.py — 2.9 tail flags and hold mask, compressed sequence length bit.
 - https://github.com/OpenDisplay/py-opendisplay/blob/main/docs/drive-modes.md — prior-frame etag requirement for differential/HOLD/RECT; unavailable on pinned bridge.
+
+### v0.3.7 pinned protocol audit
+- https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/device/drive_write.py — compressed named START normally includes pixels before ACK; Studio isolates a header-only bridge using upstream builder/parser/timeouts. `send_data_chunks` auto-END is uncompressed only; compressed path requires explicit END. `facade.py` transaction reentrant per task and `read_firmware_version` returns dict.
+- https://github.com/OpenDisplay/Firmware_Unified/blob/3.4.0/shared/core/od_xfer_direct.c — both ordinary compressed START and named adopt accept zero inline bytes and later DATA; explicit END. No patched firmware.
+- https://github.com/OpenDisplay/Firmware_Unified/blob/3.4.0/shared/protocol/opendisplay_protocol.h — image store opcodes, slot geometry, CRC32 over inflated payload, PRELOAD arm and queue-only DISPLAY.
+- https://github.com/OpenDisplay/Firmware_Unified/blob/3.4.0/targets/nordic-zephyr/src/od_cmd_flash.c — actual Nordic implementation (protocol header target annotations lag implementation); INFO/LIST/PRELOAD/DISPLAY exist, ACTION_INFO/FIRE NACK. No autonomous navigation in tested target/version.

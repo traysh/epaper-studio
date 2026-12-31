@@ -788,7 +788,7 @@ def test_fast_refresh_native_api_and_timing(adapter,monkeypatch,eligible):
 
 @pytest.mark.parametrize('scenario',['quick','experimental','benchmark','partial','temperature','wrong-library','substituted','bad-frame','missing-benchmark'])
 def test_named_refresh_no_inline_and_no_retry(adapter,monkeypatch,scenario):
-    import hashlib
+    import hashlib, zlib
     from contextlib import asynccontextmanager
     from test_refresh import capture
     async def run():
@@ -796,7 +796,7 @@ def test_named_refresh_no_inline_and_no_retry(adapter,monkeypatch,scenario):
         cfg=capture(); studio.entry=lambda _:types.SimpleNamespace(runtime_data=runtime,unique_id='address',data={})
         studio.palette=lambda *a:None
         studio.temperature_snapshot=lambda *a,**kw:{'device_temperature':31 if scenario in ('temperature','missing-benchmark') else 27,'device_temperature_entity':'sensor.test'}
-        frame=b'\x11'*192000;prepared=(frame,b'compressed',None);calls=[]
+        frame=b'\x11'*192000;prepared=(frame,zlib.compress(frame),None);calls=[]
         refresh=Enum('RefreshMode',{'FULL':0,'FAST':1})
         @asynccontextmanager
         async def transaction():
@@ -814,8 +814,8 @@ def test_named_refresh_no_inline_and_no_retry(adapter,monkeypatch,scenario):
             async def __aenter__(self):return types.SimpleNamespace(config=types.SimpleNamespace(cached=cfg),legacy=legacy)
             async def __aexit__(self,*a):pass
         od=types.ModuleType('opendisplay');od.__version__='8.3.2' if scenario=='wrong-library' else '8.3.1';od.connect=lambda **kw:Connection();od.RefreshMode=refresh
-        dw=types.ModuleType('opendisplay.device.drive_write');dw.drive_write=drive_write
-        monkeypatch.setitem(sys.modules,'opendisplay',od);monkeypatch.setitem(sys.modules,'opendisplay.device.drive_write',dw)
+        from studio_under_test import transport_guard
+        monkeypatch.setitem(sys.modules,'opendisplay',od);monkeypatch.setattr(transport_guard,'guarded_drive_write',drive_write)
         monkeypatch.setattr(adapter,'prepare',lambda *a:({'preview':'YWJj','sha256':'hash','frame_sha256':'invalid' if scenario=='bad-frame' else hashlib.sha256(frame).hexdigest()},prepared))
         s=Settings(engine='native-png',dither='none')
         kw={'benchmark_mode':'faster_warm'} if scenario in ('benchmark','missing-benchmark') else {'refresh_strategy':'partial' if scenario=='partial' else 'experimental' if scenario=='experimental' else 'quick'}
@@ -826,7 +826,7 @@ def test_named_refresh_no_inline_and_no_retry(adapter,monkeypatch,scenario):
             result=await studio.send('d',b'data',s,page_managed=True,**kw)
             if scenario in ('quick','experimental','benchmark'):
                 expected='full_quick' if scenario=='quick' else 'faster_warm'
-                assert calls==[('named',expected,frame,None,refresh.FULL)]
+                assert calls==[('named',expected,frame,prepared[1],refresh.FULL)]
                 assert result['refresh_requested']==result['refresh_actual']==expected
                 assert result['reported_panel_temperature']==27 and result['refresh_signature']
             else:

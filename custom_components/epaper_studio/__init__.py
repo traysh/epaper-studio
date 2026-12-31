@@ -57,6 +57,8 @@ async def rpc(hass,connection,msg):
         elif op=="refresh_benchmark": result=await studio.pages.benchmark(a["device_id"],a["collection"],a["mode"])
         elif op=="refresh_approve": result=await studio.pages.approve_benchmark(a["device_id"],a["id"],a["approved"])
         elif op=="pages_probe": result=await studio.pages.probe_flash(a["device_id"])
+        elif op=="pages_flash_preload": result=await studio.pages.flash_operation(a["device_id"],"preload",a["collection"])
+        elif op=="pages_flash_display": result=await studio.pages.flash_operation(a["device_id"],"display",a["collection"],a["index"])
         elif op=="preview": result=await studio.preview(a.get("device_id"),decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"))
         elif op=="recipe_profile": result=await studio.recipe_profile(a["device_id"],a.get("palette24",""),a.get("temperature"))
         elif op=="mixture_preview": result=await studio.mixture_preview(a["device_id"],a.get("palette24",""),a["pairs"],a.get("temperature"))

@@ -41,9 +41,9 @@ def test_guards(change):
 
 def test_auto_requires_approval_config_match_and_actual_mode():
     cfg=capture(); c=refresh.candidates(cfg,27); sig=c['full'].signature
-    rows=[{'mode':'faster_warm','actual':'faster_warm','total_s':5,'signature':sig,'approved':False},
-          {'mode':'full_quick','actual':'full_quick','total_s':12,'signature':sig,'approved':True},
-          {'mode':'fast','actual':'full','total_s':1,'signature':sig,'approved':True}]
+    rows=[{'mode':'faster_warm','actual':'faster_warm','total_s':5,'signature':sig,'timing':{'transport':'guarded-zlib-v1'},'approved':False},
+          {'mode':'full_quick','actual':'full_quick','total_s':12,'signature':sig,'timing':{'transport':'guarded-zlib-v1'},'approved':True},
+          {'mode':'fast','actual':'full','total_s':1,'signature':sig,'timing':{'transport':'guarded-zlib-v1'},'approved':True}]
     assert refresh.choose('auto',cfg,27,rows).mode.name=='full_quick'
     rows[0]['approved']=True
     assert refresh.choose('auto',cfg,27,rows).mode.name=='faster_warm'
@@ -73,7 +73,7 @@ def test_benchmark_and_strategy_lifecycle(tmp_path):
         async def send(dev,data,settings,**kw):
             studio.calls.append(kw)
             mode=kw.get('benchmark_mode') or ('faster_warm' if kw.get('refresh_strategy')=='experimental' else 'full')
-            return {'status':'sent','refresh_requested':mode,'refresh_actual':mode,'refresh_signature':sig,'reported_panel_temperature':27,'frame_sha256':hashlib.sha256(data).hexdigest(),'timing':{'total_s':12.5}}
+            return {'status':'sent','refresh_requested':mode,'refresh_actual':mode,'refresh_signature':sig,'reported_panel_temperature':27,'frame_sha256':hashlib.sha256(data).hexdigest(),'timing':{'total_s':12.5,'transport':'guarded-zlib-v1'}}
         studio.send=send
         r=await p.create_recipe(recipe_text()); row=await p.benchmark('d',r,'faster_warm')
         assert len(studio.calls)==2 and not studio.calls[0].get('benchmark_mode') and studio.calls[1]['benchmark_mode']=='faster_warm'

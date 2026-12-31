@@ -78,7 +78,7 @@ def hardware_info(config,temp):
                           'unrestricted':m.temp_policy==0 and m.temp_min_c==m.temp_max_c==0,
                           'within_window':True if m.temp_policy==0 and m.temp_min_c==m.temp_max_c==0 else None if temp is None else m.temp_min_c<=temp<=m.temp_max_c})
     return {'modes':modes,'partial_enabled':False,'partial_reason':'Partial unavailable: pinned transport has no verified on-glass frame identity',
-            'refresh_policy':plan_refresh(None,b'',temp=temp),'flash':'Read-only probe available; no flash writes or action-table changes'}
+            'refresh_policy':plan_refresh(None,b'',temp=temp),'flash':'Experimental explicit preload into FREE slots only; no local buttons or completion notification'}
 
 
 def collect_records(data):
@@ -93,7 +93,7 @@ class Pages:
     def __init__(self,studio,store):
         self.studio=studio; self.hass=studio.hass; self.store=store
         self.assets=Assets(self.hass.config.path('.storage','epaper_studio_pages_assets'))
-        self.data={'collections':{},'sessions':{},'buttons':{},'refresh_benchmarks':{}}
+        self.data={'collections':{},'sessions':{},'buttons':{},'refresh_benchmarks':{},'flash_pages':{}}
         self.lock=asyncio.Lock(); self.tasks=set(); self.closed=False; self.timer=None; self.unsubscribe=None
         self.due={}; self.last_press={}; self.errors={}
 
@@ -101,9 +101,19 @@ class Pages:
         self.data.update(await self.store.async_load() or {})
         # Never resume unattended writes after restart. Persisted position is a bookmark, not proof of glass state.
         for s in self.data['sessions'].values(): s.update(playing=False,confirmed=False)
+        for rows in self.data['refresh_benchmarks'].values():
+            for row in rows:
+                if row.get('timing',{}).get('transport')!='guarded-zlib-v1': row['approved']=False
         await self.studio.io(self.assets.collect,collect_records(self.data))
 
     async def commit(self,data):
+        # Drop stale host references only; never erase actual slots.
+        for dev,collections in list(data.get('flash_pages',{}).items()):
+            for cid,rows in list(collections.items()):
+                ids={p['id'] for p in data['collections'].get(cid,{}).get('pages',[])}
+                collections[cid]=[r for r in rows if r.get('page_id') in ids]
+                if not collections[cid]: collections.pop(cid)
+            if not collections: data['flash_pages'].pop(dev)
         records=collect_records(data)
         if len(records)>LIMIT or self.assets.size(records)>MAX_DISK: raise ValueError('Page library exceeds 500 pages or 256 MiB')
         async def save():
@@ -141,7 +151,7 @@ class Pages:
         if not event_pressed(event.data.get('old_state'),event.data.get('new_state')): return
         for dev,mapping in self.data['buttons'].items():
             for action,entity in mapping.items():
-                if ent==entity and dev in self.data['sessions']:
+                if ent==entity and dev in self.data['sessions'] and not self.data['sessions'][dev].get('flash_queued'):
                     now=time.monotonic()
                     if now-self.last_press.get(entity,-10)<0.6: return
                     self.last_press[entity]=now; self.spawn(self.safe_command(dev,action)); return
@@ -179,7 +189,7 @@ class Pages:
         return {'collections':[{**{k:v for k,v in c.items() if k not in ('pages','recipe','document')},'count':len(c['pages']),
                   'pages':[{'id':p['id'],'label':p['label'],'section':p.get('section'),'mode':p['settings']['mode']} for p in c['pages']]} for c in self.data['collections'].values()],
                 'session':self.data['sessions'].get(dev),'buttons':self.data['buttons'].get(dev,{}),'candidates':self.candidates(dev) if dev else [],
-                'hardware':hardware_info(cfg,temp) if cfg else {},'benchmarks':self.data['refresh_benchmarks'].get(dev,[]),'error':self.errors.get(dev),'bytes':self.assets.size(collect_records(self.data))}
+                'hardware':hardware_info(cfg,temp) if cfg else {},'benchmarks':self.data['refresh_benchmarks'].get(dev,[]),'flash_pages':self.data['flash_pages'].get(dev,{}),'error':self.errors.get(dev),'bytes':self.assets.size(collect_records(self.data))}
 
     def candidates(self,dev):
         from homeassistant.helpers import entity_registry as er
@@ -425,6 +435,7 @@ class Pages:
             s={'collection':cid,'index':index,'playing':action=='start','interval':interval,'shuffle':shuffle,'return':ret,'confirmed':False,'fast':fast and c['kind'] in ('recipe','document'),'fast_count':0,'strategy':(strategy or ('fast' if fast else 'quality')) if c['kind'] in ('recipe','document') else 'quality'}
         else:
             if old is None: raise ValueError('Open a collection first')
+            if old.get('flash_queued'): raise ValueError('Stored-page refresh was queued; wait for the screen, then open a regular session or show another stored page')
             c=self.collection(old['collection']); n=len(c['pages']); s=copy.deepcopy(old)
             if action=='strategy':
                 if c['kind'] not in ('recipe','document') or strategy is None: raise ValueError('Select a text refresh strategy')
@@ -549,8 +560,8 @@ class Pages:
             new=copy.deepcopy(self.data)
             rows=new['refresh_benchmarks'].get(dev,[])
             row=next((x for x in rows if x['id']==rid),None)
-            if row is None or row.get('status')!='sent' or row.get('actual')!=row.get('mode') or not row.get('signature') or not row.get('total_s'):
-                raise ValueError('Only a confirmed named-mode trial can be approved')
+            if row is None or row.get('status')!='sent' or row.get('actual')!=row.get('mode') or not row.get('signature') or not row.get('total_s') or row.get('timing',{}).get('transport')!='guarded-zlib-v1':
+                raise ValueError('Only a confirmed compressed named-mode trial can be approved; re-run older benchmarks')
             # Latest explicit assessment supersedes earlier approvals of this mode.
             for previous in rows:
                 if previous.get('mode')==row['mode']: previous['approved']=False
@@ -559,32 +570,83 @@ class Pages:
             return row
 
     async def probe_flash(self,dev):
-        """Only FLASH_INFO and FLASH_LIST, not even a preload arm. Return bounded raw replies."""
-        if self.lock.locked() or self.studio.bulk_busy or self.studio.jobs or self.studio.request_tasks: raise RuntimeError('Display busy')
+        return await self.flash_operation(dev,'probe')
+
+    async def flash_operation(self,dev,action,cid=None,index=0):
+        """Explicit operation only. No refresh fallback, auto-erase or config writes."""
+        if self.closed or self.lock.locked() or self.studio.bulk_busy or self.studio.jobs or self.studio.request_tasks: raise RuntimeError('Display busy')
+        if action not in ('probe','preload','display'): raise ValueError('Unknown flash operation')
         async with self.lock:
             self.studio.bulk_busy=True
-            try: return await self._probe_flash(dev)
+            try: return await self._flash_operation(dev,action,cid,index)
             finally: self.studio.bulk_busy=False
 
-    async def _probe_flash(self,dev):
+    async def _flash_operation(self,dev,action,cid,index):
         import opendisplay as od
         from homeassistant.components.bluetooth import async_ble_device_from_address
+        from . import flash
+        from .colour24 import firmware_triplet
+        from .pipeline import prepare
+        from .refresh import validate_prepared
+        from .transport_guard import verified_stream
+        if getattr(od,'__version__',None)!='8.3.1': raise ValueError('Flash adapter requires py-opendisplay 8.3.1')
         e=self.studio.entry(dev); runtime=e.runtime_data
         if not hasattr(runtime,'upload_task'): raise RuntimeError('Unsupported native runtime')
         prev=runtime.upload_task
         if prev is not None and not prev.done(): raise RuntimeError('Native upload active')
+        c=self.collection(cid) if action!='probe' else None
+        if c and (c['kind'] not in ('recipe','document') or not 1<=len(c['pages'])<=32):
+            raise ValueError('Flash experiment supports 1–32 native text pages only')
+        if action=='display' and (type(index) is not int or not 0<=index<len(c['pages'])): raise ValueError('Invalid page')
         async def read():
             ble=async_ble_device_from_address(self.hass,e.unique_id,connectable=True)
             if ble is None: raise RuntimeError('Display not reachable')
             raw=e.data.get('encryption_key'); key=bytes.fromhex(raw) if raw is not None else None
             async with od.connect(address=e.unique_id,ble_device=ble,encryption_key=key,rotate_legacy_key=False) as device:
                 fw=await device.legacy.read_firmware_version()
-                if (getattr(fw,'major',None),getattr(fw,'minor',None),getattr(fw,'patch',None))!=(3,4,0):
-                    raise RuntimeError('Flash diagnostic is restricted to firmware 3.4.0; no raw commands sent')
-                info=await device.legacy.send_raw(bytes.fromhex('0047'),reply=True,timeout=10)
-                if not isinstance(info,bytes) or info[:2]!=bytes.fromhex('0047'): return {'status':'unconfirmed','info':info[:512].hex() if isinstance(info,bytes) else ''}
-                slots=await device.legacy.send_raw(bytes.fromhex('0048'),reply=True,timeout=10)
-                return {'status':'read' if isinstance(slots,bytes) and slots[:2]==bytes.fromhex('0048') else 'unconfirmed-list','info':info[:512].hex(),'list':slots[:4096].hex() if isinstance(slots,bytes) else '','note':'Raw diagnostic only; not a verified capacity or slot decoder'}
+                if firmware_triplet(fw)!=(3,4,0): raise RuntimeError('Flash adapter is restricted to firmware 3.4.0; no raw commands sent')
+                ident=await device.legacy.read_ident(); cfg=device.config.cached
+                flash.check_target(fw,ident,cfg)
+                legacy=device.legacy
+                async with legacy._transaction():
+                    info=await flash.inspect_store(legacy)
+                    if action=='probe': return {'status':'read',**info}
+                    if not info['mounted']: raise ValueError('Flash not mounted')
+                    if not legacy._uploader.supports_compression and action=='preload': raise ValueError('Compressed upload unavailable; no slots armed')
+                    async def prepare_page(p):
+                        settings=Settings.parse(p['settings'])
+                        if settings.engine!='native-png' or settings.mode!='full' or p.get('external_source') or p.get('palette_snapshot'):
+                            raise ValueError('Only exact native text pages can be preloaded')
+                        data=await self.studio.io(self.assets.read,p['source'])
+                        result,prepared=await self.studio.process(prepare,data,cfg,settings,None)
+                        frame=validate_prepared(prepared,result)
+                        if p.get('frame_sha256') and result['frame_sha256']!=p['frame_sha256']: raise ValueError('Saved page hash changed')
+                        return frame,await self.studio.process(verified_stream,frame,prepared[1])
+                    saved=self.data['flash_pages'].get(dev,{}).get(cid,[])
+                    if action=='display':
+                        p=c['pages'][index];frame,_=await prepare_page(p)
+                        target=next((x for x in saved if x.get('page_id')==p['id'] and x.get('sha256')==hashlib.sha256(frame).hexdigest()),None)
+                        if target is None: raise ValueError('Preload this page first')
+                        # Queue-only response: stop slideshow, invalidate any previous on-glass claim.
+                        self.invalidate_external(dev)
+                        new=copy.deepcopy(self.data)
+                        if dev in new['sessions']: new['sessions'][dev]['flash_queued']=True
+                        await self.commit(new)
+                        return await flash.display_slot(legacy,target)
+                    # Preflight entire collection before arming any slot. At most 32 x 192000 bytes.
+                    prepared=[await prepare_page(p) for p in c['pages']]
+                    planned=flash.plan(info,[f for f,_ in prepared],saved)
+                    # Persist each verified slot; an interrupted operation can resume without erasing others.
+                    for p,(frame,stream),target in zip(c['pages'],prepared,planned):
+                        if not target['reuse']: await flash.preload_one(legacy,frame,stream,target)
+                        else:
+                            live=await flash.inspect_store(legacy)
+                            if not any(x['slot']==target['slot'] and x['state']=='valid' and x['crc32']==target['crc32'] for x in live['slots']):
+                                raise RuntimeError('Previously stored slot changed; no retry')
+                        new=copy.deepcopy(self.data); rows=new['flash_pages'].setdefault(dev,{}).setdefault(cid,[])
+                        rows[:]=[x for x in rows if x.get('page_id')!=p['id'] and x.get('slot')!=target['slot']]
+                        rows.append({**target,'page_id':p['id']}); await self.commit(new)
+                    return {'status':'stored','pages':len(planned),'slots':planned,'note':'Slots verified by device CRC; not displayed'}
         task=asyncio.create_task(read()); runtime.upload_task=task; self.tasks.add(task)
         try: return await task
         finally:
