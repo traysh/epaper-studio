@@ -53,7 +53,7 @@ page_control:
       required: true
       selector:
         select:
-          options: [open, start, previous, next, center, play, pause, exit, stop, resend, strategy]
+          options: [open, start, previous, next, center, play, pause, exit, stop, resend, strategy, sync]
     collection:
       description: Collection ID from the Gallery or Recipes panel (for open or start).
       selector:

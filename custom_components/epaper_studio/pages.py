@@ -151,7 +151,7 @@ class Pages:
         if not event_pressed(event.data.get('old_state'),event.data.get('new_state')): return
         for dev,mapping in self.data['buttons'].items():
             for action,entity in mapping.items():
-                if ent==entity and dev in self.data['sessions'] and not self.data['sessions'][dev].get('flash_queued'):
+                if ent==entity and dev in self.data['sessions'] and (not self.data['sessions'][dev].get('flash_queued') or self.data['sessions'][dev].get('carrier_navigation')):
                     now=time.monotonic()
                     if now-self.last_press.get(entity,-10)<0.6: return
                     self.last_press[entity]=now; self.spawn(self.safe_command(dev,action)); return
@@ -422,6 +422,11 @@ class Pages:
 
     async def _command(self,dev,action,cid,index,interval,shuffle,wait_seconds,fast=False,strategy=None,benchmark_mode=None):
         new=copy.deepcopy(self.data); old=new['sessions'].get(dev); s=old
+        if old and old.get('carrier_navigation') and action not in ('open','start','stop','exit'):
+            if benchmark_mode is not None: raise ValueError('Open native session for refresh benchmark')
+            if action not in ('previous','next','center','resend','sync'):
+                raise ValueError('Carrier session supports manual navigation only; open a native session for refresh strategies or timed slideshow')
+            return await self._flash_operation(dev,'navigate',old['collection'],action)
         if action=='stop':
             new['sessions'].pop(dev,None); await self.commit(new); self.due.pop(dev,None); return
         if action in ('open','start'):
@@ -463,6 +468,10 @@ class Pages:
                 s['index']=sections.index(target)
             elif action=='resend': pass
             else: raise ValueError('Unknown page action')
+        # Normal native send (including restoring a gallery bookmark) is not
+        # a carrier session; never retain its pending queue or routing flags.
+        for field in ('carrier_navigation','carrier_pending','flash_queued','last_carrier_queue_s'):
+            s.pop(field,None)
         c=self.collection(s['collection']); p=c['pages'][s['index']]
         if p.get('device_id') and p['device_id']!=dev: raise ValueError('Photo was prepared for another display')
         if c['kind'] in ('recipe','document'):
@@ -575,7 +584,7 @@ class Pages:
     async def flash_operation(self,dev,action,cid=None,index=0):
         """Explicit operation only. No refresh fallback, auto-erase or config writes."""
         if self.closed or self.lock.locked() or self.studio.bulk_busy or self.studio.jobs or self.studio.request_tasks: raise RuntimeError('Display busy')
-        if action not in ('probe','preload','display','initialize','slideshow','legacy'): raise ValueError('Unknown flash operation')
+        if action not in ('probe','preload','display','initialize','slideshow','legacy','attach','erase'): raise ValueError('Unknown flash operation')
         async with self.lock:
             self.studio.bulk_busy=True
             try: return await self._flash_operation(dev,action,cid,index)
@@ -594,9 +603,12 @@ class Pages:
         if not hasattr(runtime,'upload_task'): raise RuntimeError('Unsupported native runtime')
         prev=runtime.upload_task
         if prev is not None and not prev.done(): raise RuntimeError('Native upload active')
-        c=self.collection(cid) if action in ('preload','display','slideshow') else None
+        c=self.collection(cid) if action in ('preload','display','slideshow','attach','navigate','erase') else None
         if c and (c['kind'] not in ('recipe','document','gallery') or not 1<=len(c['pages'])<=32):
             raise ValueError('Flash experiment supports 1–32 exact native pages only')
+        if action=='erase':
+            if not isinstance(index,dict) or set(index)!={'index','confirmation'} or type(index['index']) is not int or not 0<=index['index']<len(c['pages']): raise ValueError('Invalid erase page')
+            if self.data['sessions'].get(dev,{}).get('flash_queued'): raise ValueError('Resolve the pending stored refresh before erasing')
         if action=='display' and (type(index) is not int or not 0<=index<len(c['pages'])): raise ValueError('Invalid page')
         async def read():
             ble=async_ble_device_from_address(self.hass,e.unique_id,connectable=True)
@@ -616,7 +628,7 @@ class Pages:
                     if action!='probe': qualified.require_device(fw,ident,cfg,diagnostic)
                 else:
                     flash.check_target(fw,ident,cfg)
-                    if action in ('initialize','slideshow','legacy'): raise ValueError('Qualified operation requires firmware 3.5.0')
+                    if action in ('initialize','slideshow','legacy','attach','navigate','erase'): raise ValueError('Qualified operation requires firmware 3.5.0')
                     if c and c['kind']=='gallery': raise ValueError('Legacy storage supports native text pages only')
                 legacy=device.legacy
                 async with legacy._transaction():
@@ -640,11 +652,21 @@ class Pages:
                         if action in ('initialize','slideshow','legacy','display'):
                             self.invalidate_external(dev)
                             new=copy.deepcopy(self.data)
-                            if dev in new['sessions'] and action in ('display','slideshow'): new['sessions'][dev]['flash_queued']=True
+                            if dev in new['sessions'] and action in ('display','slideshow'):
+                                new['sessions'][dev]['flash_queued']=True
+                                new['sessions'][dev].pop('carrier_navigation',None)
+                                new['sessions'][dev].pop('carrier_pending',None)
                             await self.commit(new)
                         if action=='initialize': return await qualified.initialize(legacy,index)
-                        if action=='legacy': return await qualified.restore_legacy(legacy)
-                        await qualified.discover(legacy)
+                        if action=='legacy':
+                            result=await qualified.restore_legacy(legacy)
+                            new=copy.deepcopy(self.data)
+                            if new['sessions'].get(dev,{}).get('carrier_navigation'): new['sessions'].pop(dev)
+                            elif dev in new['sessions']: new['sessions'][dev].pop('flash_queued',None)
+                            await self.commit(new)
+                            return result
+                        caps=await qualified.discover(legacy)
+                        if action in ('attach','navigate','erase') and not caps&8: raise ValueError('Slideshow not advertised')
                         info,ref,live_rows=await qualified.inventory(legacy)
                         if action=='preload': await qualified.require_preload_idle(legacy)
                     else:
@@ -663,6 +685,80 @@ class Pages:
                         if p.get('frame_sha256') and result['frame_sha256']!=p['frame_sha256']: raise ValueError('Saved page hash changed')
                         return frame,await self.studio.process(verified_stream,frame,prepared[1])
                     saved=[x for x in self.data['flash_pages'].get(dev,{}).get(cid,[]) if (x.get('store_id')==2 if modern else x.get('store_id') is None)]
+                    if action in ('attach','navigate'):
+                        if not modern: raise ValueError('Carrier navigation requires firmware 3.5.0')
+                        # Page IDs are immutable; saved SHA is the verified preload identity.
+                        # Re-encode every page on attach, and current/target on navigation.
+                        targets=[]
+                        for p in c['pages']:
+                            matches=[x for x in saved if x.get('page_id')==p['id'] and (not p.get('frame_sha256') or p['frame_sha256']==x.get('sha256'))]
+                            if len(matches)!=1: raise ValueError('Preload complete collection first')
+                            targets.append(matches[0])
+                        current=await qualified.navigation_position(legacy,info,ref,live_rows,targets)
+                        old=self.data['sessions'].get(dev)
+                        if action=='navigate':
+                            if not old or not old.get('carrier_navigation') or old['collection']!=cid:
+                                raise ValueError('Attach stored navigation first')
+                            if old.get('carrier_pending') is not None and current!=old['carrier_pending']:
+                                raise ValueError('Last queued page not confirmed; wait, then sync. If uncertain, explicitly reattach after screen stabilizes')
+                            if index not in ('previous','next','center','resend','sync'): raise ValueError('Invalid carrier navigation action')
+                        else:
+                            for p,t in zip(c['pages'],targets):
+                                frame,_=await prepare_page(p)
+                                if hashlib.sha256(frame).hexdigest()!=t['sha256']: raise ValueError('Preloaded page hash changed')
+                        # Reuse the native collection semantics: gallery wraps, text clamps,
+                        # center toggles recipe sections or returns to first document page.
+                        dest=current
+                        if action=='navigate':
+                            if index in ('previous','next'):
+                                delta=-1 if index=='previous' else 1
+                                dest=(current+delta)%len(targets) if c['kind']=='gallery' else max(0,min(len(targets)-1,current+delta))
+                            elif index=='center':
+                                if c['kind']=='recipe':
+                                    sections=[p.get('section') for p in c['pages']]
+                                    section='ingredients' if sections[current]=='steps' else 'steps'
+                                    if section in sections: dest=sections.index(section)
+                                elif c['kind']=='document': dest=0
+                                else: raise ValueError('Stored gallery is manual; use Next/Previous')
+                            for i in {current,dest}:
+                                frame,_=await prepare_page(c['pages'][i])
+                                if hashlib.sha256(frame).hexdigest()!=targets[i]['sha256']: raise ValueError('Preloaded page hash changed')
+                        ret=old.get('return') if old else None
+                        if action=='attach' and old and old['collection']!=cid and c['kind'] in ('recipe','document') and self.collection(old['collection'])['kind']=='gallery':
+                            # Returning restores the prior gallery via its normal native path.
+                            ret={k:v for k,v in old.items() if k not in ('carrier_navigation','carrier_pending','flash_queued')}
+                            ret.update(playing=False,confirmed=False);ret['return']=None
+                        session={'collection':cid,'index':current,'confirmed':True,'playing':False,'interval':300,'shuffle':False,'return':ret,'fast':False,'fast_count':0,'strategy':'quality','carrier_navigation':True}
+                        if old and old.get('carrier_navigation') and old['collection']==cid and 'last_carrier_queue_s' in old:
+                            session['last_carrier_queue_s']=old['last_carrier_queue_s']
+                        new=copy.deepcopy(self.data);new['sessions'][dev]=session
+                        if action=='navigate' and dest!=current:
+                            # Persist intent before sending, including lost-ACK cases. No automatic replay.
+                            session.pop('last_carrier_queue_s',None)
+                            session.update(confirmed=False,carrier_pending=dest,flash_queued=True)
+                            await self.commit(new)
+                            t0=time.monotonic()
+                            await qualified.display(legacy,targets[dest])
+                            saved_state=copy.deepcopy(self.data)
+                            saved_state['sessions'][dev]['last_carrier_queue_s']=round(time.monotonic()-t0,3)
+                            await self.commit(saved_state)
+                            session=saved_state['sessions'][dev]
+                        else: await self.commit(new)
+                        self.due.pop(dev,None);self.errors.pop(dev,None)
+                        return session
+                    if action=='erase':
+                        p=c['pages'][index['index']];frame,_=await prepare_page(p)
+                        candidates=[x for x in saved if x.get('page_id')==p['id'] and x.get('sha256')==hashlib.sha256(frame).hexdigest()]
+                        if len(candidates)!=1: raise ValueError('Only a known preloaded ordinary page can be erased')
+                        target=candidates[0]
+                        # No automatic deletion or overwrite; keep local content. Drop all
+                        # references to this exact slot only after verified physical erase.
+                        result=await qualified.erase(legacy,target,index['confirmation'])
+                        new=copy.deepcopy(self.data)
+                        for rows in new['flash_pages'].get(dev,{}).values():
+                            rows[:]=[x for x in rows if not (x.get('store_id')==2 and x['slot']==target['slot'])]
+                        await self.commit(new)
+                        return result
                     if action=='slideshow':
                         targets=[]
                         for p in c['pages']:

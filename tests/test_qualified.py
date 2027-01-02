@@ -208,3 +208,123 @@ def test_pages_qualified_lifecycle_keeps_native_reservation_and_host_metadata(tm
         assert (await p.flash_operation('d','legacy'))['slideshow']['mode']=='legacy'
         assert runtime.upload_task is None and not studio.bulk_busy and not p.tasks
     asyncio.run(run())
+
+
+def test_navigation_position_needs_matching_glass_and_order():
+    class NavWire(Wire):
+        def __init__(self):
+            super().__init__(4,rows=[(252,CRC),(252,123),(255,0)],detail=False)
+            self.mode=1;self.glass=0;self.cursor=None;self.glass_ref=self.ref;self.fingerprint=0
+        async def send_raw(self,raw,**kw):
+            if raw[:3]==b'\x00\x58\x0f':
+                b=b'\x01\x01\x02' if self.mode else b'\x00\x00'
+                flags=(1 if self.cursor is not None else 0)|(2 if self.glass is not None else 0)
+                cursor=self.ref+bytes((self.cursor,)) if flags&1 else b''
+                glass=self.glass_ref+bytes((self.glass,))+struct.pack('<II',self.rows[self.glass][1],self.fingerprint) if flags&2 else b''
+                return raw[:3]+b+bytes((flags,))+cursor+glass
+            return await super().send_raw(raw,**kw)
+    async def run():
+        w=NavWire();targets=[T,dict(T,slot=1,crc32=123)]
+        async def pos():
+            report,ref,rows=await q.inventory(w)
+            return await q.navigation_position(w,report,ref,rows,targets)
+        assert await pos()==0  # valid glass before cursor exists, as observed on hardware
+        w.cursor=1
+        with pytest.raises(ValueError,match='Cursor and glass'):await pos()
+        w.glass=1;assert await pos()==1
+        w.glass_ref=b'\x02badbind!'
+        with pytest.raises(ValueError,match='No verified'):await pos()
+        w.glass_ref=w.ref;w.fingerprint=123
+        with pytest.raises(ValueError,match='No verified'):await pos()
+        w.fingerprint=0;w.mode=0
+        with pytest.raises(ValueError,match='Configure carrier'):await pos()
+        w.mode=1;w.rows[2]=(252,456)
+        with pytest.raises(ValueError,match='other images'):await pos()
+        assert not commands(w,9)
+    asyncio.run(run())
+
+
+def test_pages_carrier_navigation_queues_then_checks_glass(tmp_path,monkeypatch,protocol):
+    import sys,types
+    from contextlib import asynccontextmanager
+    from studio_under_test.pages import Pages,NATIVE
+    from studio_under_test import pipeline
+    from test_pages import Studio,Store
+    panel=NS(panel_ic_type=35,pixel_width=800,pixel_height=480,color_scheme=4,rotation=0,instance_number=0)
+    ident=NS(fw_target=5,proto_minor=11,displays=[panel]);cfg=NS(displays=[panel])
+    other=b'\x22'*192000;other_crc=zlib.crc32(other);other_sha=hashlib.sha256(other).hexdigest()
+    class NavWire(Wire):
+        def __init__(self):
+            super().__init__(4,rows=[(252,CRC),(252,other_crc),(255,0)],detail=False)
+            self.mode=1;self.glass=0;self.cursor=None;self.lost=False;self._conn=NS(max_frame=244)
+        async def send_raw(self,raw,**kw):
+            if raw[:3]==b'\x00\x58\x0f':
+                cursor=self.ref+bytes((self.cursor,)) if self.cursor is not None else b''
+                return raw[:3]+b'\x01\x01\x02'+bytes((3 if cursor else 2,))+cursor+self.ref+bytes((self.glass,))+struct.pack('<II',self.rows[self.glass][1],0)
+            if raw[:3]==b'\x00\x58\x09':
+                self.events.append(raw);i=raw[12];assert raw[3:12]==self.ref and raw[13:]==struct.pack('<II',self.rows[i][1],0)
+                self.cursor=i
+                if self.lost:raise TimeoutError('lost ACK')
+                return raw[:13]
+            return await super().send_raw(raw,**kw)
+    wire=NavWire()
+    async def fw():return {'major':3,'minor':5,'patch':0}
+    async def identity():return ident
+    @asynccontextmanager
+    async def transaction():yield
+    wire.read_firmware_version=fw;wire.read_ident=identity;wire._transaction=transaction
+    runtime=NS(upload_task=None,device_config=cfg);entry=NS(runtime_data=runtime,unique_id='address',data={'encryption_key':'00'*16})
+    @asynccontextmanager
+    async def connect(**kw):
+        assert runtime.upload_task is asyncio.current_task()
+        yield NS(legacy=wire,config=NS(cached=cfg),security=NS(status=NS(state=2),sec2_session_open=True))
+    sys.modules['opendisplay'].__version__='8.3.1';sys.modules['opendisplay'].connect=connect
+    mod=types.ModuleType('homeassistant.components.bluetooth');mod.async_ble_device_from_address=lambda *a,**kw:object();monkeypatch.setitem(sys.modules,mod.__name__,mod)
+    def prepare(data,*a):
+        frame=FRAME if data==b'a' else other
+        return {'frame_sha256':hashlib.sha256(frame).hexdigest()},(frame,zlib.compress(frame,wbits=9),None)
+    monkeypatch.setattr(pipeline,'prepare',prepare)
+    async def run():
+        studio=Studio(tmp_path);studio.entry=lambda _:entry
+        store=Store();p=Pages(studio,store);await p.load();cid=await p.create_gallery('Test')
+        p.data['collections'][cid].update(kind='recipe',pages=[{'id':i,'label':i,'section':section,'settings':NATIVE.copy(),'source':p.assets.put(data)} for i,section,data in [('p','ingredients',b'a'),('q','steps',b'b')]])
+        p.data['flash_pages']['d']={cid:[dict(T,page_id='p'),dict(T,page_id='q',slot=1,crc32=other_crc,sha256=other_sha)]}
+        r=await p.flash_operation('d','attach',cid);assert r['index']==0 and r['confirmed'] and not r['playing']
+        r=await p.command('d','next');assert r['index']==0 and r['carrier_pending']==1 and not r['confirmed']
+        assert len(commands(wire,9))==1 and not commands(wire,8) and not studio.calls
+        with pytest.raises(ValueError,match='Cursor and glass'):await p.command('d','previous')
+        assert len(commands(wire,9))==1
+        wire.glass=1;r=await p.command('d','sync');assert r['index']==1 and r['confirmed'] and 'carrier_pending' not in r
+        r=await p.command('d','next');assert r['index']==1 and len(commands(wire,9))==1  # recipe end clamps
+        wire.lost=True
+        with pytest.raises(TimeoutError):await p.command('d','center')
+        assert p.data['sessions']['d']['carrier_pending']==0 and not p.data['sessions']['d']['confirmed']
+        assert store.data['sessions']['d']['carrier_pending']==0 and len(commands(wire,9))==2
+        wire.glass=0;r=await p.command('d','sync');assert r['index']==0 and r['confirmed']
+        assert len(commands(wire,9))==2 and runtime.upload_task is None and not studio.bulk_busy and not studio.calls
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('case',['ok','wrong_confirmation','ordered','displayed','crc_changed','lost_ack','no_erase_flag'])
+def test_selective_erase_guards(case):
+    class EraseWire(Wire):
+        def __init__(self):
+            super().__init__(4,flags=0x922 | (0 if case=='no_erase_flag' else 0x200),rows=[(252,CRC if case!='crc_changed' else 123),(255,0),(255,0)],detail=False)
+        async def send_raw(self,raw,**kw):
+            if raw[:3]==b'\x00\x58\x0f':
+                b=b'\x01\x01\x02' if case=='ordered' else b'\x00\x00'
+                return raw[:3]+b+(b'\x02'+self.ref+b'\x00'+struct.pack('<II',CRC,0) if case=='displayed' else b'\x00')
+            if raw[:3]==b'\x00\x58\x0a':
+                self.events.append(raw)
+                assert raw[3:]==self.ref+b'\x00\xfc'+struct.pack('<II',CRC,0)
+                self.rows[0]=(255,0)
+                if case=='lost_ack':raise TimeoutError('lost ACK')
+                return raw[:13]
+            return await super().send_raw(raw,**kw)
+    w=EraseWire();confirm=f'ERASE STORE 2 SLOT 0 CRC {CRC}' if case!='wrong_confirmation' else 'yes'
+    if case=='ok':
+        assert asyncio.run(q.erase(w,T,confirm))['status']=='erased';assert w.rows[0]==(255,0)
+    else:
+        with pytest.raises((ValueError,TimeoutError)):asyncio.run(q.erase(w,T,confirm))
+    assert len(commands(w,10))==int(case in ('ok','lost_ack'))
+    assert not commands(w,6) and not commands(w,8) and not commands(w,11)

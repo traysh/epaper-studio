@@ -1,5 +1,5 @@
 """Firmware 3.5.0 qualified storage; explicitly authorized carrier only.
-Bindings are connection-local. No legacy fallback, slot erase, config writes,
+Bindings are connection-local. No legacy fallback, automatic slot erase, config writes,
 button provisioning or automatic retries. Protocol 4.2 sections 13–14.
 """
 import hashlib
@@ -152,10 +152,25 @@ async def display(legacy,target):
     return {'status':'queued','store_id':STORE,'slot':target['slot'],'confirmed':False,'note':'Wait for physical refresh; read slideshow glass to verify. Ordinary stored frames use full refresh.'}
 
 
-async def configure_slideshow(legacy,targets):
-    caps=await discover(legacy)
-    if not caps&8: raise ValueError('Slideshow not advertised')
-    report,ref,rows=await inventory(legacy)
+async def erase(legacy,target,confirmation):
+    """Explicit deletion of one verified ordinary page; never ERASE_ALL."""
+    if confirmation!=f"ERASE STORE 2 SLOT {target['slot']} CRC {target['crc32']}":
+        raise ValueError('Explicit exact slot and CRC confirmation required')
+    report,ref=await verify_target(legacy,target,valid=True)
+    require_flags(report,'erase')
+    state=await read_glass(legacy,ref)
+    if state['mode']!='legacy': raise ValueError('Restore legacy slideshow source before erasing a page')
+    if any(x and (x['store_id'],x['slot'])==(STORE,target['slot']) for x in (state['glass'],state['cursor'])):
+        raise ValueError('Do not erase the displayed or queued slot; show a different page first')
+    prefix=ref+bytes((target['slot'],))
+    timeout=max(10,report['stride_bytes']/report['erase_bytes']*0.4+20)
+    b=m.ack(await request(legacy,10,prefix+b'\xfc'+struct.pack('<II',target['crc32'],0),timeout=timeout),10)
+    if b!=prefix: raise RuntimeError('Erase outcome unknown; inspect before retry')
+    await verify_target(legacy,target,valid=False)
+    return {'status':'erased','store_id':STORE,'slot':target['slot'],'crc32':target['crc32']}
+
+
+async def verify_collection(legacy,report,ref,rows,targets):
     # Ordered playback is store-wide, not a playlist. Refuse mixed or partial albums.
     if not targets or any(t.get('store_id')!=STORE for t in targets): raise ValueError('Preload complete collection first')
     expected=[(t['slot'],t['crc32']) for t in targets]
@@ -164,6 +179,28 @@ async def configure_slideshow(legacy,targets):
         raise ValueError('Carrier contains other images or pages out of order; no slideshow changes')
     for r in rows:
         if r['state']=='valid': await ordinary(legacy,report,ref,r,valid=True)
+
+
+async def navigation_position(legacy,report,ref,rows,targets):
+    await verify_collection(legacy,report,ref,rows,targets)
+    state=await read_glass(legacy,ref)
+    if state['mode']!='ordered' or state['source_ids']!=[STORE]:
+        raise ValueError('Configure carrier as local slideshow source first')
+    glass=state['glass']; cursor=state['cursor']
+    if not glass or glass['store_id']!=STORE or glass['mode_fingerprint']!=0:
+        raise ValueError('No verified stored page on glass; wait or explicitly show a stored page')
+    if cursor and (cursor['store_id'],cursor['slot'])!=(glass['store_id'],glass['slot']):
+        raise ValueError('Cursor and glass differ; wait until physical refresh finishes')
+    for i,t in enumerate(targets):
+        if (t['slot'],t['crc32'])==(glass['slot'],glass['crc32']): return i
+    raise ValueError('Glass is not a verified page in this collection')
+
+
+async def configure_slideshow(legacy,targets):
+    caps=await discover(legacy)
+    if not caps&8: raise ValueError('Slideshow not advertised')
+    report,ref,rows=await inventory(legacy)
+    await verify_collection(legacy,report,ref,rows,targets)
     body=b'\x01\x01\x02'
     if m.ack(await request(legacy,16,body),16)!=body: raise RuntimeError('Slideshow configuration outcome unknown; inspect first')
     result=m.parse_slideshow(await request(legacy,15))
@@ -197,6 +234,8 @@ async def read_glass(legacy,ref):
     result=m.parse_slideshow(raw)
     # Compare connection-local R in the current snapshot before labeling a carrier image.
     b=raw[3:]; count=b[1]; flags=b[2+count]; offset=3+count+(10 if flags&1 else 0)
+    if result['cursor'] and result['cursor']['store_id']==STORE and b[3+count:12+count]!=ref:
+        raise ValueError('Slideshow cursor binding differs from current carrier')
     if result['glass'] and result['glass']['store_id']==STORE and b[offset:offset+9]!=ref:
         result['glass']=None
     return result

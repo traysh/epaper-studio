@@ -61,6 +61,8 @@ async def rpc(hass,connection,msg):
         elif op=="pages_flash_slideshow": result=await studio.pages.flash_operation(a["device_id"],"slideshow",a["collection"])
         elif op=="pages_flash_legacy": result=await studio.pages.flash_operation(a["device_id"],"legacy")
         elif op=="pages_flash_preload": result=await studio.pages.flash_operation(a["device_id"],"preload",a["collection"])
+        elif op=="pages_flash_erase": result=await studio.pages.flash_operation(a["device_id"],"erase",a["collection"],{"index":a["index"],"confirmation":a["confirmation"]})
+        elif op=="pages_flash_attach": result=await studio.pages.flash_operation(a["device_id"],"attach",a["collection"])
         elif op=="pages_flash_display": result=await studio.pages.flash_operation(a["device_id"],"display",a["collection"],a["index"])
         elif op=="preview": result=await studio.preview(a.get("device_id"),decode64(a["image"]),Settings.parse(a.get("settings")),a.get("temperature"))
         elif op=="recipe_profile": result=await studio.recipe_profile(a["device_id"],a.get("palette24",""),a.get("temperature"))
@@ -183,7 +185,7 @@ async def async_setup_entry(hass,entry):
     try:
         await panel_custom.async_register_panel(hass,webcomponent_name="epaper-studio-panel",frontend_url_path=DOMAIN,sidebar_title="ePaper Studio",sidebar_icon="mdi:image-multiple",module_url=PANEL_PATH+"?v="+VERSION,require_admin=True)
         hass.services.async_register(DOMAIN,"upload_image",upload,schema=SERVICE_SCHEMA)
-        hass.services.async_register(DOMAIN,"page_control",page_control,schema=vol.Schema({vol.Required("device_id"):cv.string,vol.Required("action"):vol.In(("open","start","previous","next","center","play","pause","exit","stop","resend","strategy")),vol.Optional("collection"):cv.string,vol.Optional("index",default=0):int,vol.Optional("interval",default=300):int,vol.Optional("shuffle",default=False):bool,vol.Optional("wait_seconds",default=0):int,vol.Optional("fast",default=False):bool,vol.Optional("strategy"):vol.In(("quality","fast","quick","experimental","partial","auto"))}))
+        hass.services.async_register(DOMAIN,"page_control",page_control,schema=vol.Schema({vol.Required("device_id"):cv.string,vol.Required("action"):vol.In(("open","start","previous","next","center","play","pause","exit","stop","resend","strategy","sync")),vol.Optional("collection"):cv.string,vol.Optional("index",default=0):int,vol.Optional("interval",default=300):int,vol.Optional("shuffle",default=False):bool,vol.Optional("wait_seconds",default=0):int,vol.Optional("fast",default=False):bool,vol.Optional("strategy"):vol.In(("quality","fast","quick","experimental","partial","auto"))}))
         hass.services.async_register(DOMAIN,"show_recipe",show_recipe,schema=vol.Schema({vol.Required("device_id"):cv.string,vol.Exclusive("markdown","recipe_input"):cv.string,vol.Exclusive("recipe","recipe_input"):dict,vol.Optional("large",default=False):bool,vol.Optional("compact",default=False):bool,vol.Optional("font",default="classic"):vol.In(("classic","atkinson"))}))
         await studio.status_coordinator.async_config_entry_first_refresh()
         await hass.config_entries.async_forward_entry_setups(entry,PLATFORMS)
