@@ -281,3 +281,6 @@ Named recipe modes now negotiate with a compressed header only, then send verifi
 ### v0.3.9 — firmware migration preflight
 
 The existing Hardware & flash diagnostics report now includes a sanitized live migration preflight. Firmware 3.5.0 on nRF52840 can be probed read-only using qualified store discovery when a connection can be established. This is not a full 3.5.0 compatibility release; no qualified store mutation, autonomous button setup or firmware update is enabled. Keep the existing firmware pending the gates in [docs/FIRMWARE_MIGRATION.md](docs/FIRMWARE_MIGRATION.md).
+
+### v0.4.0 — experimental qualified storage on EN04 / 3.5.0
+Read diagnostics, explicitly initialize the blank 4 MiB carrier (store 2), preload exact native pages and show a verified stored slot. Set/restore ordered slideshow source only for a complete exclusive collection. Module flash is untouched; no automatic erase or button provisioning. The screen still uses full refresh for stored ordinary frames. See [qualified storage validation](docs/QUALIFIED_STORAGE.md) before the first physical test. No new dependency or HA storage migration.

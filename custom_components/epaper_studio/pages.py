@@ -78,7 +78,7 @@ def hardware_info(config,temp):
                           'unrestricted':m.temp_policy==0 and m.temp_min_c==m.temp_max_c==0,
                           'within_window':True if m.temp_policy==0 and m.temp_min_c==m.temp_max_c==0 else None if temp is None else m.temp_min_c<=temp<=m.temp_max_c})
     return {'modes':modes,'partial_enabled':False,'partial_reason':'Partial unavailable: pinned transport has no verified on-glass frame identity',
-            'refresh_policy':plan_refresh(None,b'',temp=temp),'flash':'Experimental explicit preload into FREE slots only; no local buttons or completion notification'}
+            'refresh_policy':plan_refresh(None,b'',temp=temp),'flash':'Experimental explicit preload into FREE slots only; qualified carrier on 3.5.0; local buttons not provisioned'}
 
 
 def collect_records(data):
@@ -575,7 +575,7 @@ class Pages:
     async def flash_operation(self,dev,action,cid=None,index=0):
         """Explicit operation only. No refresh fallback, auto-erase or config writes."""
         if self.closed or self.lock.locked() or self.studio.bulk_busy or self.studio.jobs or self.studio.request_tasks: raise RuntimeError('Display busy')
-        if action not in ('probe','preload','display'): raise ValueError('Unknown flash operation')
+        if action not in ('probe','preload','display','initialize','slideshow','legacy'): raise ValueError('Unknown flash operation')
         async with self.lock:
             self.studio.bulk_busy=True
             try: return await self._flash_operation(dev,action,cid,index)
@@ -594,9 +594,9 @@ class Pages:
         if not hasattr(runtime,'upload_task'): raise RuntimeError('Unsupported native runtime')
         prev=runtime.upload_task
         if prev is not None and not prev.done(): raise RuntimeError('Native upload active')
-        c=self.collection(cid) if action!='probe' else None
-        if c and (c['kind'] not in ('recipe','document') or not 1<=len(c['pages'])<=32):
-            raise ValueError('Flash experiment supports 1–32 native text pages only')
+        c=self.collection(cid) if action in ('preload','display','slideshow') else None
+        if c and (c['kind'] not in ('recipe','document','gallery') or not 1<=len(c['pages'])<=32):
+            raise ValueError('Flash experiment supports 1–32 exact native pages only')
         if action=='display' and (type(index) is not int or not 0<=index<len(c['pages'])): raise ValueError('Invalid page')
         async def read():
             ble=async_ble_device_from_address(self.hass,e.unique_id,connectable=True)
@@ -606,31 +606,71 @@ class Pages:
                 fw=await device.legacy.read_firmware_version()
                 from . import migration
                 triplet=firmware_triplet(fw)
-                if action!='probe' and triplet!=(3,4,0): raise RuntimeError('Flash writes are restricted to firmware 3.4.0; no raw commands sent')
+                if triplet not in ((3,4,0),(3,5,0)): raise RuntimeError('Unqualified firmware; no store commands sent')
                 ident=await device.legacy.read_ident(); cfg=device.config.cached
                 diagnostic=migration.preflight(fw,ident,device,od.__version__,key is not None)
-                if action=='probe' and triplet==(3,5,0):
-                    if ident.fw_target!=5: raise ValueError('Qualified store probe restricted to nRF52840')
-                    async with device.legacy._transaction():
-                        result=await migration.inspect_qualified(device.legacy,ident)
-                    return {**result,'migration':diagnostic}
-                flash.check_target(fw,ident,cfg)
+                modern=triplet==(3,5,0)
+                from . import qualified
+                if modern:
+                    if ident.fw_target!=5: raise ValueError('Qualified store restricted to nRF52840')
+                    if action!='probe': qualified.require_device(fw,ident,cfg,diagnostic)
+                else:
+                    flash.check_target(fw,ident,cfg)
+                    if action in ('initialize','slideshow','legacy'): raise ValueError('Qualified operation requires firmware 3.5.0')
+                    if c and c['kind']=='gallery': raise ValueError('Legacy storage supports native text pages only')
                 legacy=device.legacy
                 async with legacy._transaction():
-                    info=await flash.inspect_store(legacy)
-                    if action=='probe': return {'status':'read',**info,'migration':diagnostic}
-                    if not info['mounted']: raise ValueError('Flash not mounted')
+                    if modern:
+                        if action=='probe':
+                            result=await migration.inspect_qualified(legacy,ident)
+                            carrier=next((x for x in result['stores'] if x['id']==2 and x['state']=='available' and 'slot_list' in x['advertised_flags']),None)
+                            if carrier:
+                                live,ref,rows=await qualified.inventory(legacy)
+                                result['carrier_slots']=rows
+                                result['carrier_free_slots']=sum(r['state']=='free' for r in rows)
+                                if 'slideshow' in result['qualified_capabilities']:
+                                    result['slideshow']=await qualified.read_glass(legacy,ref)
+                                result['stored_page']=qualified.match_glass(result,self.data['collections'],self.data['flash_pages'].get(dev,{}))
+                            if 'slideshow' in result['qualified_capabilities']:
+                                result['action_runner']=await qualified.inspect_actions(legacy)
+                            result['carrier_write_candidate']=bool(diagnostic['owner_session_open'] and diagnostic['ha_key_present'] and diagnostic['security_state']=='claimed' and ident.proto_minor==11)
+                            result['note']='Read-only discovery. Carrier mutations require separate explicit actions; no automatic initialization.'
+                            return {**result,'migration':diagnostic}
+                        # Stop managed slideshow before explicitly changing device storage/navigation.
+                        if action in ('initialize','slideshow','legacy','display'):
+                            self.invalidate_external(dev)
+                            new=copy.deepcopy(self.data)
+                            if dev in new['sessions'] and action in ('display','slideshow'): new['sessions'][dev]['flash_queued']=True
+                            await self.commit(new)
+                        if action=='initialize': return await qualified.initialize(legacy,index)
+                        if action=='legacy': return await qualified.restore_legacy(legacy)
+                        await qualified.discover(legacy)
+                        info,ref,live_rows=await qualified.inventory(legacy)
+                        if action=='preload': await qualified.require_preload_idle(legacy)
+                    else:
+                        info=await flash.inspect_store(legacy)
+                        if action=='probe': return {'status':'read',**info,'migration':diagnostic}
+                        if not info['mounted']: raise ValueError('Flash not mounted')
                     if not legacy._uploader.supports_compression and action=='preload': raise ValueError('Compressed upload unavailable; no slots armed')
                     async def prepare_page(p):
+                        if p.get('device_id') and p['device_id']!=dev: raise ValueError('Cached page belongs to a different display')
                         settings=Settings.parse(p['settings'])
                         if settings.engine!='native-png' or settings.mode!='full' or p.get('external_source') or p.get('palette_snapshot'):
-                            raise ValueError('Only exact native text pages can be preloaded')
+                            raise ValueError('Only exact cached six-colour native pages can be preloaded')
                         data=await self.studio.io(self.assets.read,p['source'])
                         result,prepared=await self.studio.process(prepare,data,cfg,settings,None)
                         frame=validate_prepared(prepared,result)
                         if p.get('frame_sha256') and result['frame_sha256']!=p['frame_sha256']: raise ValueError('Saved page hash changed')
                         return frame,await self.studio.process(verified_stream,frame,prepared[1])
-                    saved=self.data['flash_pages'].get(dev,{}).get(cid,[])
+                    saved=[x for x in self.data['flash_pages'].get(dev,{}).get(cid,[]) if (x.get('store_id')==2 if modern else x.get('store_id') is None)]
+                    if action=='slideshow':
+                        targets=[]
+                        for p in c['pages']:
+                            frame,_=await prepare_page(p)
+                            target=next((x for x in saved if x.get('page_id')==p['id'] and x.get('sha256')==hashlib.sha256(frame).hexdigest()),None)
+                            if target is None: raise ValueError('Preload every page first')
+                            targets.append(target)
+                        return await qualified.configure_slideshow(legacy,targets)
                     if action=='display':
                         p=c['pages'][index];frame,_=await prepare_page(p)
                         target=next((x for x in saved if x.get('page_id')==p['id'] and x.get('sha256')==hashlib.sha256(frame).hexdigest()),None)
@@ -640,19 +680,22 @@ class Pages:
                         new=copy.deepcopy(self.data)
                         if dev in new['sessions']: new['sessions'][dev]['flash_queued']=True
                         await self.commit(new)
-                        return await flash.display_slot(legacy,target)
+                        return await (qualified.display(legacy,target) if modern else flash.display_slot(legacy,target))
                     # Preflight entire collection before arming any slot. At most 32 x 192000 bytes.
                     prepared=[await prepare_page(p) for p in c['pages']]
-                    planned=flash.plan(info,[f for f,_ in prepared],saved)
+                    planned=qualified.plan(info,live_rows,[f for f,_ in prepared],saved) if modern else flash.plan(info,[f for f,_ in prepared],saved)
+                    if modern:
+                        for target in planned: await qualified.verify_target(legacy,target,valid=target['reuse'])
                     # Persist each verified slot; an interrupted operation can resume without erasing others.
                     for p,(frame,stream),target in zip(c['pages'],prepared,planned):
-                        if not target['reuse']: await flash.preload_one(legacy,frame,stream,target)
+                        if not target['reuse']: await (qualified.preload_one(legacy,frame,stream,target) if modern else flash.preload_one(legacy,frame,stream,target))
+                        elif modern: await qualified.verify_target(legacy,target,valid=True)
                         else:
                             live=await flash.inspect_store(legacy)
                             if not any(x['slot']==target['slot'] and x['state']=='valid' and x['crc32']==target['crc32'] for x in live['slots']):
                                 raise RuntimeError('Previously stored slot changed; no retry')
                         new=copy.deepcopy(self.data); rows=new['flash_pages'].setdefault(dev,{}).setdefault(cid,[])
-                        rows[:]=[x for x in rows if x.get('page_id')!=p['id'] and x.get('slot')!=target['slot']]
+                        rows[:]=[x for x in rows if x.get('store_id')!=target.get('store_id') or (x.get('page_id')!=p['id'] and x.get('slot')!=target['slot'])]
                         rows.append({**target,'page_id':p['id']}); await self.commit(new)
                     return {'status':'stored','pages':len(planned),'slots':planned,'note':'Slots verified by device CRC; not displayed'}
         task=asyncio.create_task(read()); runtime.upload_task=task; self.tasks.add(task)

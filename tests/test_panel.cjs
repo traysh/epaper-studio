@@ -187,3 +187,11 @@ test('Recipe refresh strategy and benchmark display accepted mode, temperature a
   p.pagesInfo.benchmarks[0].timing.transport='guarded-zlib-v1';p.render();assert.doesNotMatch(p.shadowRoot.innerHTML,/data-refreshapprove=/);
   p.pagesInfo.session.last_refresh_actual=null;p.pagesInfo.benchmarks[0].actual=null;p.render();assert.match(p.shadowRoot.innerHTML,/accepted not reported/);assert.doesNotMatch(p.shadowRoot.innerHTML,/data-refreshapprove=/);
 });
+test('qualified carrier initialize offered only for selected authenticated blank store 2',async()=>{
+  const p=panel();p.rpc=async()=>state([d]);await p.refresh();p.tab='recipes';p.pagesInfo={collections:[]};
+  p.flashDevice='d1';p.flashResult={status:'read_qualified',carrier_write_candidate:true,stores:[{id:1,state:'incompatible',region_bytes:2097152,advertised_flags:['initialize']},{id:2,state:'blank',region_bytes:4194304,advertised_flags:['initialize']}]};
+  p.render();assert.match(p.shadowRoot.innerHTML,/id="flashinit"/);
+  p.flashResult.stores[1].state='available';p.render();assert.doesNotMatch(p.shadowRoot.innerHTML,/id="flashinit"/);
+  p.flashResult.stores[1].state='blank';p.flashResult.carrier_write_candidate=false;p.render();assert.doesNotMatch(p.shadowRoot.innerHTML,/id="flashinit"/);
+  p.flashResult.carrier_write_candidate=true;p.flashDevice='other';p.render();assert.doesNotMatch(p.shadowRoot.innerHTML,/id="flashinit"/);
+});

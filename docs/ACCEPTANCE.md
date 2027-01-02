@@ -133,3 +133,6 @@ Font provisioning regression: install fontTools in the build environment; confir
 ### Firmware migration qualification (0.3.9)
 - On 3.4.0, old flash diagnostics must still list the physical ten slots; report also lists sanitized migration blockers. A claimed state without an authenticated session is not sufficient. No secret values in report.
 - On 3.5.0 after independent safe migration, probe only with advertised protocol revision and live connection. Check actual store IDs, capability flags, geometry, slideshow cursor vs glass evidence. Reject truncated replies, mismatched IDs/cursors and unavailable extension. Never fallback to legacy mutation. Confirm no writes after errors. Local navigation or partial refresh not yet an acceptance claim.
+
+### v0.4.0 qualified storage
+Run physical gates in `docs/QUALIFIED_STORAGE.md` in order. Never initialize store 1. On unknown outcome, inspect before another explicit operation. Record action runner, actual slot geometry, CRCs, cursor/glass and full stored refresh duration. No claim of autonomous buttons, fast stored playback or partial updates until separately validated. Test legacy 3.4.0 read/preload/display and standard HA photo path remain available.

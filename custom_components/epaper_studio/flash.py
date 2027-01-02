@@ -44,9 +44,14 @@ async def inspect_store(legacy):
 
 
 def check_target(fw,ident,cfg):
-    from .colour24 import firmware_triplet, is_panel35
+    from .colour24 import firmware_triplet
     if firmware_triplet(fw)!=(3,4,0) or getattr(ident,'fw_target',None)!=5 or getattr(ident,'proto_minor',0)<4:
         raise ValueError('Flash writes require verified nRF52840 firmware 3.4.0')
+    check_geometry(ident,cfg)
+
+
+def check_geometry(ident,cfg):
+    from .colour24 import is_panel35
     if not is_panel35(cfg) or len(cfg.displays)!=1 or int(cfg.displays[0].color_scheme)!=4 or int(getattr(cfg.displays[0],'rotation',0))!=0:
         raise ValueError('Flash writes require the unrotated 800x480 Spectra 6 panel')
     records=getattr(ident,'displays',())

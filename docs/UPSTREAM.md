@@ -97,3 +97,8 @@ Review date: 2026-12-28. Library main is not guaranteed identical to Core's pinn
 - https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/device/security.py — status and session fields; _conn.max_frame is a transport budget, not an actual MTU measurement.
 - https://github.com/OpenDisplay/py-opendisplay/blob/v8.16.0/docs/cli.md — backup-config and info CLI. No claim v2 support in released clients.
 - https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/components/opendisplay/manifest.json — HA dependency remains 8.3.1.
+
+### v0.4.0 qualified storage implementation
+- https://github.com/OpenDisplay/Firmware_Unified/blob/3.5.0/shared/protocol/opendisplay_protocol.h — sections 13–14, 0x0058 qualified discovery, fresh R/INITIALIZE expected state + options, WRITE_START EMPTY size-only 0x0070, guarded DISPLAY, source selection, 0x004C ACTION_INFO. Verify exact ACK and no auto retry.
+- https://github.com/OpenDisplay/py-opendisplay/blob/v8.3.1/src/opendisplay/device/facade.py — `send_raw` uses secure channel and reentrant serialized transaction; raw replies unchecked by library. Adapter validates exact replies, owns transaction and connection on all uncertain outcomes.
+- https://github.com/OpenDisplay/Firmware_Unified/blob/3.5.0/targets/nordic-zephyr/src/od_cmd_flash.c — qualified build links generic action runner; only actual ACTION_INFO and future qualification can establish capability. The absence of qualified ACTION bit does not prove no generic action runner. Do not change raw config until compatibility verified.
